@@ -99,20 +99,23 @@ struct PwaWalletSyncPasscodeGateTests {
         }
     }
 
-    @Test func mg03PasscodeWithPhraseAndNoCipherIsRefusedBeforeTheSdk() {
+    @Test func mg03PhraseWithPasscodeAndNoCipherGoesThePlainWayAndThePasscodeIsNotSent() {
+        // Decision 1 and 9: plaintext arriving means the UI holds no passcode. The plain call takes no passcode, so the field is not passed on.
         let engine = Engine()
         let ack = run(engine, command(["eoa": eoa, "phrase": syntheticPhrase, "passcode": passcodeValue]))
-        #expect(ack["ok"] as? Bool == false)
-        #expect(ack["error"] as? String == "key_over_bridge_refused")
-        #expect(!engine.reachedSdk)
+        #expect(ack["ok"] as? Bool == true)
+        #expect(engine.phraseCalls == 1)
+        #expect(engine.cipherCalls.isEmpty)
         #expect(!text(ack).contains(passcodeValue) && !text(ack).contains(syntheticPhrase), "no value is echoed")
     }
 
-    @Test func mg04PasscodeAloneIsRefused() {
+    @Test func mg04PasscodeAloneIsBadRequestBecauseThereIsNothingToSave() {
+        // Decision 9 retires the credential refusal; with neither a phrase nor a cipher there is nothing to save (Q-H3, kept).
         let engine = Engine()
         let ack = run(engine, command(["eoa": eoa, "passcode": passcodeValue]))
-        #expect(ack["error"] as? String == "key_over_bridge_refused")
+        #expect(ack["error"] as? String == "bad_request")
         #expect(!engine.reachedSdk)
+        #expect(!text(ack).contains(passcodeValue), "no value is echoed")
     }
 
     @Test func mg05CipherTogetherWithPhraseIsRefused() {
@@ -125,25 +128,38 @@ struct PwaWalletSyncPasscodeGateTests {
         #expect(!engine.reachedSdk)
     }
 
-    @Test func mg06PasscodeThatIsNotSixDigitsIsBadRequest() {
-        let bad: [Any] = ["12345", "1234567", "abcdef", 123456, NSNull(), "12 456", "１２３４５６", ""]
+    @Test func mg06PasscodeTextIsForwardedUnchecked_butANonStringIsBadRequest() {
+        // Decision 9 retires the six-digit check (the Android host's check, mirrored here). A non-string cannot be passed to the SDK call.
+        let text: [String] = ["12345", "1234567", "abcdef", "12 456", "１２３４５６", ""]
+        for value in text {
+            let engine = Engine()
+            _ = run(engine, command(["eoa": eoa, "cipher": envelope, "passcode": value]))
+            #expect(engine.cipherCalls.count == 1, "passcode text \(value) is forwarded")
+            #expect(engine.cipherCalls.first?.passcode == value)
+        }
+        let bad: [Any] = [123456, NSNull()]
         for value in bad {
             let engine = Engine()
             let ack = run(engine, command(["eoa": eoa, "cipher": envelope, "passcode": value]))
-            #expect(ack["ok"] as? Bool == false, "\(type(of: value))")
             #expect(ack["error"] as? String == "bad_request", "\(type(of: value))")
             #expect(!engine.reachedSdk, "nothing is forwarded")
         }
     }
 
-    @Test func mg07CipherThatIsNotAV3PasscodeEnvelopeIsBadRequest() {
+    @Test func mg07CipherObjectIsForwardedUnchecked_butANonObjectIsBadRequest() {
+        // Decision 9 retires the envelope shape check: any object reaches the SDK, which decides. A non-object cannot be passed on.
         var v2 = envelope
         v2["v"] = 2
         var keychainMode = envelope
         keychainMode["mode"] = "keychain"
         var boolVersion = envelope
         boolVersion["v"] = true
-        let bad: [Any] = ["text", 1, NSNull(), [Any](), ["v": 2], v2, keychainMode, boolVersion]
+        for value in [["v": 2], v2, keychainMode, boolVersion] as [[String: Any]] {
+            let engine = Engine()
+            _ = run(engine, command(["eoa": eoa, "cipher": value, "passcode": passcodeValue]))
+            #expect(engine.cipherCalls.count == 1, "cipher object is forwarded")
+        }
+        let bad: [Any] = ["text", 1, NSNull(), [Any]()]
         for value in bad {
             let engine = Engine()
             let ack = run(engine, command(["eoa": eoa, "cipher": value, "passcode": passcodeValue]))
@@ -152,7 +168,8 @@ struct PwaWalletSyncPasscodeGateTests {
         }
     }
 
-    @Test func mg08OtherCredentialFieldsAreRefusedWithOrWithoutCipher() {
+    @Test func mg08OtherCredentialFieldsAreNotRefusedAndAreNotForwarded() {
+        // Decision 9: credential-named extra fields are not a refusal. Only the fields the SDK call takes are passed on.
         for field in ["privateKey", "mnemonic", "recoveryCode", "password", "pin", "seed"] {
             for withCipher in [true, false] {
                 let engine = Engine()
@@ -164,15 +181,16 @@ struct PwaWalletSyncPasscodeGateTests {
                     fields["phrase"] = syntheticPhrase
                 }
                 let ack = run(engine, command(fields))
-                #expect(ack["error"] as? String == "key_over_bridge_refused", "\(field) cipher=\(withCipher)")
-                #expect(!engine.reachedSdk)
+                #expect(ack["error"] == nil, "\(field) cipher=\(withCipher) is not refused")
+                #expect(engine.reachedSdk, "\(field) cipher=\(withCipher) reaches the SDK")
+                #expect(!text(ack).contains("SYNTHETIC-NOT-A-SECRET"))
             }
         }
-        // A case variant of an accepted credential name is refused, never read under its exact spelling.
+        // A case variant is not the exact name the cipher path reads, so no passcode is taken from it.
         let engine = Engine()
-        let ack = run(engine, command(["eoa": eoa, "cipher": envelope, "Passcode": passcodeValue]))
-        #expect(ack["error"] as? String == "key_over_bridge_refused")
-        #expect(!engine.reachedSdk)
+        _ = run(engine, command(["eoa": eoa, "cipher": envelope, "Passcode": passcodeValue]))
+        #expect(engine.cipherCalls.count == 1)
+        #expect(engine.cipherCalls.first?.passcode == nil)
     }
 
     @Test func mg09UntrustedSourceIsRefusedForEveryForm() {
@@ -188,11 +206,14 @@ struct PwaWalletSyncPasscodeGateTests {
             #expect(ack["error"] as? String == "untrusted_source")
             #expect(!engine.reachedSdk)
         }
-        // nativeMnemonicPreread may not carry cipher or passcode either (errata E1 extended).
+        // The untrusted refusal still comes first on the preread. A trusted preread with a cipher field is not refused (decision 9).
         let engine = Engine()
-        let ack = run(engine, ["type": "nativeMnemonicPreread", "reqId": reqIdValue, "seq": 1, "cipher": envelope])
-        #expect(ack["error"] as? String == "key_over_bridge_refused")
+        let untrusted = run(engine, ["type": "nativeMnemonicPreread", "reqId": reqIdValue, "seq": 1, "cipher": envelope], trusted: false)
+        #expect(untrusted["error"] as? String == "untrusted_source")
         #expect(!engine.reachedSdk)
+        let trusted = run(engine, ["type": "nativeMnemonicPreread", "reqId": reqIdValue, "seq": 1, "cipher": envelope])
+        #expect(trusted["error"] == nil)
+        #expect(engine.prereadCalls == 1)
     }
 
     @Test func mg10PasscodeCommandsKeepTheirOwnPath() {
@@ -212,11 +233,13 @@ struct PwaWalletSyncPasscodeGateTests {
         #expect(engine.cipherCalls.first?.passcode == nil)
     }
 
-    @Test func cipherWithMalformedEoaIsBadRequest() {
+    @Test func cipherWithAnyEoaTextIsForwardedButANonStringEoaIsBadRequest() {
+        // Decision 9: address format and consistency are not the shell's check (the SDK decides). A non-string cannot be passed on.
         let engine = Engine()
-        let ack = run(engine, command(["eoa": "0xABC", "cipher": envelope, "passcode": passcodeValue]))
-        #expect(ack["error"] as? String == "bad_request")
-        #expect(!engine.reachedSdk)
+        _ = run(engine, command(["eoa": "0xABC", "cipher": envelope, "passcode": passcodeValue]))
+        #expect(engine.cipherCalls.count == 1)
+        let bad = run(Engine(), command(["eoa": 1, "cipher": envelope, "passcode": passcodeValue]))
+        #expect(bad["error"] as? String == "bad_request")
     }
 
     @Test func productAdapterForwardsToTheSdkCipherEntry() {
