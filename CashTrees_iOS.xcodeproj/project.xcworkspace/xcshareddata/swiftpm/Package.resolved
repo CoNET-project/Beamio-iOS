@@ -6,8 +6,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/CoNET-project/chat-sdk-ios.git",
       "state" : {
-        "revision" : "7a5f587d69abbb4d141c9d8ddcb332ce1364ed58",
-        "version" : "0.1.13"
+        "revision" : "a85722040870505566384f7caa6e141d94e4024b",
+        "version" : "0.1.14"
       }
     },
     {
