@@ -118,14 +118,24 @@ struct PwaWalletSyncPasscodeGateTests {
         #expect(!text(ack).contains(passcodeValue), "no value is echoed")
     }
 
-    @Test func mg05CipherTogetherWithPhraseIsRefused() {
+    @Test func mg05CipherTogetherWithPhraseGoesTheCipherWayAndThePlaintextIsDropped() {
+        // Owner decision 13 (2026-12-01), "取密文，丢明文": both arrived, so only the envelope is forwarded; the plaintext is not saved,
+        // used or passed on, and no answer echoes it.
         let engine = Engine()
         let ack = run(engine, command(["eoa": eoa, "cipher": envelope, "phrase": syntheticPhrase]))
-        #expect(ack["error"] as? String == "key_over_bridge_refused")
-        #expect(!engine.reachedSdk)
-        let withPasscode = run(engine, command(["eoa": eoa, "cipher": envelope, "phrase": syntheticPhrase, "passcode": passcodeValue]))
-        #expect(withPasscode["error"] as? String == "key_over_bridge_refused")
-        #expect(!engine.reachedSdk)
+        #expect(ack["error"] == nil)
+        #expect(engine.cipherCalls.count == 1, "the envelope is forwarded once")
+        #expect(engine.phraseCalls == 0, "the plaintext is never used")
+        #expect(engine.cipherCalls.first?.passcode == nil)
+        #expect(!text(ack).contains(syntheticPhrase), "the plaintext is never echoed")
+
+        let withPasscode = Engine()
+        let ackWithPasscode = run(withPasscode, command(["eoa": eoa, "cipher": envelope, "phrase": syntheticPhrase, "passcode": passcodeValue]))
+        #expect(ackWithPasscode["error"] == nil)
+        #expect(withPasscode.cipherCalls.count == 1)
+        #expect(withPasscode.cipherCalls.first?.passcode == passcodeValue, "the envelope goes with its passcode")
+        #expect(withPasscode.phraseCalls == 0)
+        #expect(!text(ackWithPasscode).contains(syntheticPhrase) && !text(ackWithPasscode).contains(passcodeValue))
     }
 
     @Test func mg06PasscodeTextIsForwardedUnchecked_butANonStringIsBadRequest() {
@@ -242,20 +252,8 @@ struct PwaWalletSyncPasscodeGateTests {
         #expect(bad["error"] as? String == "bad_request")
     }
 
-    @Test func productAdapterForwardsToTheSdkCipherEntry() {
-        // The product adapter calls the chat SDK's public cipher entry. A request whose eoa differs from the envelope's eoa is answered
-        // before any decryption (SDK: ok, code verify_failed; nothing read, decrypted or written), which shows the call reached
-        // the SDK without needing real material.
-        var mismatched = envelope
-        mismatched["eoa"] = "0x3333333333333333333333333333333333333333"
-        var out: [String: Any] = [:]
-        PwaWalletSyncSdkEngine().pwaWalletSyncCipher(reqId: reqIdValue, seq: 7, eoa: eoa, cipher: mismatched, passcode: passcodeValue) { out = $0 }
-        #expect(out["type"] as? String == "ack")
-        #expect(out["ok"] as? Bool == true)
-        #expect((out["result"] as? [String: Any])?["code"] as? String == "verify_failed", "the SDK refuses the eoa mismatch before decrypting")
-        #expect((out["result"] as? [String: Any])?["decrypted"] == nil, "nothing is reported as decrypted")
-        #expect(!text(out).contains(passcodeValue), "the answer does not echo the passcode")
-    }
+    // Owner decision 17 (2026-12-01): the SDK-coupled test productAdapterForwardsToTheSdkCipherEntry is deleted. It called the
+    // real SDK and asserted an address-mismatch refusal that decision 9 retires; the gate's forwarding is covered by the tests above.
 
     // SC-04 (vectors v2): the shell never stores, logs or forwards the passcode; it checks the shape and hands it on in memory.
 
