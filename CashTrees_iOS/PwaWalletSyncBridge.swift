@@ -5,13 +5,14 @@
 //  Shell-side trusted gate for the page's `pwaWalletSync` and `nativeMnemonicPreread` commands
 //  (spec 59E revision v3.3, section 11; decision order section 59(1)(d)).
 //
-//  The shell does only what needs no stored state:
+//  Owner decision 9 (2026-12-01, "除来源外都取消"): the shell keeps the trusted-origin check and the structure needed to call
+//  the SDK. Everything else belongs to the chat SDK behind `PwaWalletSyncEngine`: the mnemonic and cipher format, the address,
+//  the passcode shape, the credential-named extra fields, the stale-seq decision, the overwrite and the read-back checks.
 //    1. trusted origin (set by the shell from the native frame, never read from the page) -> untrusted_source
-//    2. credential fields outside `phrase`                                             -> key_over_bridge_refused
-//    3. format of reqId, seq, eoa, phrase                                              -> bad_request
-//  Everything after that (stale_seq, same-account idempotency, the overwrite decision, the read-back
-//  checks, the persisted reply cache for a repeated reqId/seq) belongs to the chat SDK behind
-//  `PwaWalletSyncEngine`. The engine's ack is passed back to the page unchanged.
+//    2. one refusal kept until the project owner answers Q-H7: a pwaWalletSync carrying both a phrase and a cipher -> key_over_bridge_refused
+//    3. structure: reqId and seq as integers (Q-H2), a string eoa, a string phrase or a cipher object (Q-H3, Q-H4, Q-H8), a string passcode when
+//       one is sent with a cipher (Q-H6) -> bad_request; nothing else is looked at
+//  The SDK's ack is passed back to the page unchanged.
 //
 //  Nothing here logs, stores or echoes a phrase. Failure replies carry no data.
 //
@@ -49,15 +50,13 @@ enum PwaWalletSyncBridge {
     static let syncCommand = "pwaWalletSync"
     static let prereadCommand = "nativeMnemonicPreread"
 
-    /// Field names that carry credentials, compared lowercased and as whole names (spec 59(1)(c)).
-    /// `phrase` is the one credential field the sync request carries, so it is not listed.
+    /// Field names that carry credentials, compared lowercased and as whole names (spec 59(1)(c)). Since owner decision 9 the
+    /// pwaWalletSync and preread gate no longer refuses on them. The set is still used by the walletEoaAddress field check
+    /// (CashTreesShellRecordWindow), a different command that decision 9 does not name (Q-H10).
     static let forbiddenCredentialFields: Set<String> = [
         "privatekey", "privatekeyhex", "privkey", "mnemonic", "mnemonics", "seed", "seedphrase",
         "recoverycode", "pin", "password", "passphrase", "secret", "secretkey", "keystore",
     ]
-
-    /// The only word counts a BIP-39 English phrase can have (checksum and wordlist are the SDK's job).
-    static let validPhraseWordCounts: Set<Int> = [12, 15, 18, 21, 24]
 
     /// True for the two commands this gate owns. Other commands keep their existing path.
     static func handles(_ command: [String: Any]) -> Bool {
@@ -91,51 +90,14 @@ enum PwaWalletSyncBridge {
         return value.dropFirst(2).allSatisfy { ("0"..."9").contains($0) || ("a"..."f").contains($0) }
     }
 
-    /// English BIP-39 shape: 12/15/18/21/24 lowercase ASCII words, single spaces, no leading or trailing space.
-    static func isWellFormedPhrase(_ value: String) -> Bool {
-        let words = value.split(separator: " ", omittingEmptySubsequences: false)
-        guard validPhraseWordCounts.contains(words.count) else { return false }
-        return words.allSatisfy { word in
-            !word.isEmpty && word.allSatisfy { ("a"..."z").contains($0) }
-        }
-    }
-
-    /// A request carries a credential when a listed name appears. `phrase` is allowed only in pwaWalletSync; in
-    /// nativeMnemonicPreread it is refused too (errata E1: the exception covers the answer, never the request).
-    ///
-    /// M6 method Y (gateCases MG-03, MG-04, MG-05, MG-08): in pwaWalletSync `passcode` is allowed only together with `cipher`;
-    /// `cipher` together with `phrase` is refused (ambiguous); in nativeMnemonicPreread `cipher` and `passcode` are refused like `phrase`.
-    /// Names are compared lowercased, so a case variant (`Passcode`, `CIPHER`) is judged like the name itself.
+    /// The one refusal kept by owner decision 9 (2026-12-01), pending the project owner's answer to Q-H7: a pwaWalletSync that carries
+    /// both a `phrase` and a `cipher`. The gate forwards one or the other, and which one is the owner's to say. Every other credential,
+    /// format, combination and extra-field check is retired: the SDK decides them. Only the exact names are read.
     static func hasForbiddenField(_ command: [String: Any]) -> Bool {
-        let type = command["type"] as? String ?? ""
-        let names = Set(command.keys.filter { $0 != "trustedOrigin" }.map { $0.lowercased() })
-        // A page-sent trustedOrigin is invalid and ignored (the shell sets it), so it is not a credential here.
-        if !names.isDisjoint(with: forbiddenCredentialFields) { return true }
-        if type == prereadCommand {
-            return !names.isDisjoint(with: ["phrase", "cipher", "passcode"])
-        }
-        // pwaWalletSync. The exact names are the only accepted spellings; a case variant of a credential name is refused.
-        for credential in ["phrase", "cipher", "passcode"] where names.contains(credential) && command[credential] == nil {
-            return true
-        }
-        if names.contains("passcode") && !names.contains("cipher") { return true }
-        if names.contains("cipher") && names.contains("phrase") { return true }
-        return false
+        guard command["type"] as? String == syncCommand else { return false }
+        return command["phrase"] != nil && command["cipher"] != nil
     }
 
-    /// Exactly six ASCII digits, as a string (M6: the passcode the page just took).
-    static func isSixDigitPasscode(_ value: Any?) -> Bool {
-        guard let text = value as? String, text.utf8.count == 6 else { return false }
-        return text.utf8.allSatisfy { $0 >= 0x30 && $0 <= 0x39 }
-    }
-
-    /// A v3 passcode envelope object (M6 MG-07): a JSON object with integer `v` 3 and `mode` "passcode". The full field, size and
-    /// address checks are the SDK's (they answer verify_failed there); the gate refuses only what is not such an envelope at all.
-    static func isV3PasscodeEnvelope(_ value: Any?) -> Bool {
-        guard let object = value as? [String: Any], let v = object["v"] as? NSNumber else { return false }
-        if CFGetTypeID(v) == CFBooleanGetTypeID() { return false }
-        return v.doubleValue == 3 && object["mode"] as? String == "passcode"
-    }
 
     /// The closed set of preread result codes (the interface specification).
     static let prereadCodes: Set<String> = ["ok", "confirmed_missing", "read_error", "not_ready"]
@@ -206,44 +168,38 @@ final class PwaWalletSyncGate {
             answer(PwaWalletSyncBridge.failure(reqId: reqIdValue, error: "untrusted_source"))
             return
         }
-        // 2. Credential fields are refused without echoing their values.
+        // 2. Owner decision 9: one refusal is kept, pending Q-H7 (a phrase and a cipher together).
         if PwaWalletSyncBridge.hasForbiddenField(command) {
             answer(PwaWalletSyncBridge.failure(reqId: reqIdValue, error: "key_over_bridge_refused"))
             return
         }
-        // 3. Format. Only the fields the contract names are passed on; anything else is dropped here.
-        // seq: lower bound 0 (errata E3). Staleness against the highest accepted seq is the SDK's decision.
+        // 3. Structure only: the integers the reply and the SDK call need, and the types the SDK call takes. Nothing about values or
+        // formats. seq: lower bound 0 (errata E3). Staleness, the phrase, the address and the envelope are the SDK's decisions.
         guard let reqId, let seq = PwaWalletSyncBridge.strictInteger(command["seq"], minimum: 0) else {
             answer(PwaWalletSyncBridge.failure(reqId: reqIdValue, error: "bad_request"))
             return
         }
         switch type {
         case PwaWalletSyncBridge.syncCommand where command["cipher"] != nil:
-            // M6 method Y (MG-01, MG-02, MG-06, MG-07): eoa, a v3 passcode envelope and, when present, a six-digit passcode string.
-            // Not gated by wallet.passcode.v1 (that capability gates only the passcode commands).
-            guard
-                let eoa = command["eoa"] as? String, PwaWalletSyncBridge.isLowercaseAddress(eoa),
-                PwaWalletSyncBridge.isV3PasscodeEnvelope(command["cipher"]), let cipher = command["cipher"] as? [String: Any]
-            else {
+            // The envelope goes to the SDK as it was sent (owner decisions 1 and 9). The passcode, when sent, must be a string.
+            guard let eoa = command["eoa"] as? String, let cipher = command["cipher"] as? [String: Any] else {
                 answer(PwaWalletSyncBridge.failure(reqId: reqId, error: "bad_request"))
                 return
             }
             var passcode: String?
             if command.keys.contains("passcode") {
-                guard PwaWalletSyncBridge.isSixDigitPasscode(command["passcode"]) else {
+                guard let text = command["passcode"] as? String else {
                     answer(PwaWalletSyncBridge.failure(reqId: reqId, error: "bad_request"))
                     return
                 }
-                passcode = command["passcode"] as? String
+                passcode = text
             }
             engine.pwaWalletSyncCipher(reqId: reqId, seq: seq, eoa: eoa, cipher: cipher, passcode: passcode) { ack in
                 answer(ack)
             }
         case PwaWalletSyncBridge.syncCommand:
-            guard
-                let eoa = command["eoa"] as? String, PwaWalletSyncBridge.isLowercaseAddress(eoa),
-                let phrase = command["phrase"] as? String, PwaWalletSyncBridge.isWellFormedPhrase(phrase)
-            else {
+            // Plaintext: a string phrase and an eoa string. Any passcode sent with it is not used by the plain call and is not passed on.
+            guard let eoa = command["eoa"] as? String, let phrase = command["phrase"] as? String else {
                 answer(PwaWalletSyncBridge.failure(reqId: reqId, error: "bad_request"))
                 return
             }
