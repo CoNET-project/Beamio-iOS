@@ -9,10 +9,10 @@
 //  the SDK. Everything else belongs to the chat SDK behind `PwaWalletSyncEngine`: the mnemonic and cipher format, the address,
 //  the passcode shape, the credential-named extra fields, the stale-seq decision, the overwrite and the read-back checks.
 //    1. trusted origin (set by the shell from the native frame, never read from the page) -> untrusted_source
-//    2. one refusal kept until the project owner answers Q-H7: a pwaWalletSync carrying both a phrase and a cipher -> key_over_bridge_refused
-//    3. structure: reqId and seq as integers (Q-H2), a string eoa, a string phrase or a cipher object (Q-H3, Q-H4, Q-H8), a string passcode when
-//       one is sent with a cipher (Q-H6) -> bad_request; nothing else is looked at
-//  The SDK's ack is passed back to the page unchanged.
+//    2. structure: reqId and seq as integers (Q-H2), a string eoa, a cipher object when a cipher is sent (Q-H8), a string passcode when
+//       one is sent with a cipher (Q-H6), otherwise a string phrase (Q-H3, Q-H4) -> bad_request; nothing else is looked at
+//  Owner decision 13 (2026-12-01, "取密文，丢明文"): when a pwaWalletSync carries both a cipher and a phrase, only the cipher (with its
+//  passcode) is forwarded; the phrase is dropped, not saved, not used and not echoed. The SDK's ack is passed back to the page unchanged.
 //
 //  Nothing here logs, stores or echoes a phrase. Failure replies carry no data.
 //
@@ -90,14 +90,6 @@ enum PwaWalletSyncBridge {
         return value.dropFirst(2).allSatisfy { ("0"..."9").contains($0) || ("a"..."f").contains($0) }
     }
 
-    /// The one refusal kept by owner decision 9 (2026-12-01), pending the project owner's answer to Q-H7: a pwaWalletSync that carries
-    /// both a `phrase` and a `cipher`. The gate forwards one or the other, and which one is the owner's to say. Every other credential,
-    /// format, combination and extra-field check is retired: the SDK decides them. Only the exact names are read.
-    static func hasForbiddenField(_ command: [String: Any]) -> Bool {
-        guard command["type"] as? String == syncCommand else { return false }
-        return command["phrase"] != nil && command["cipher"] != nil
-    }
-
 
     /// The closed set of preread result codes (the interface specification).
     static let prereadCodes: Set<String> = ["ok", "confirmed_missing", "read_error", "not_ready"]
@@ -168,13 +160,9 @@ final class PwaWalletSyncGate {
             answer(PwaWalletSyncBridge.failure(reqId: reqIdValue, error: "untrusted_source"))
             return
         }
-        // 2. Owner decision 9: one refusal is kept, pending Q-H7 (a phrase and a cipher together).
-        if PwaWalletSyncBridge.hasForbiddenField(command) {
-            answer(PwaWalletSyncBridge.failure(reqId: reqIdValue, error: "key_over_bridge_refused"))
-            return
-        }
-        // 3. Structure only: the integers the reply and the SDK call need, and the types the SDK call takes. Nothing about values or
+        // 2. Structure only: the integers the reply and the SDK call need, and the types the SDK call takes. Nothing about values or
         // formats. seq: lower bound 0 (errata E3). Staleness, the phrase, the address and the envelope are the SDK's decisions.
+        // Owner decision 13: a cipher takes the cipher path whether or not a phrase came with it; the phrase is not read.
         guard let reqId, let seq = PwaWalletSyncBridge.strictInteger(command["seq"], minimum: 0) else {
             answer(PwaWalletSyncBridge.failure(reqId: reqIdValue, error: "bad_request"))
             return
