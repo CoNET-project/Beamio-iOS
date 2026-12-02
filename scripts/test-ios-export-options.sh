@@ -5,7 +5,13 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd -P)"; ROOT="$(cd "$HERE/.." && pwd -P)"
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 sed -n '/^PIN_EXPORT_STORE=/,/^}/p' "$ROOT/build-qa-adhoc.sh" > "$TMP/fn.sh"
-STORE="${STORE_PLIST:?set STORE_PLIST to the reviewed app-store-connect ExportOptions plist}"
+# Missing input is a FAILURE, not a skip: `${STORE_PLIST:?...}` exits 1 but, under bash 3.2 with the EXIT trap above,
+# the process then exits 0 without running any case. An explicit check keeps the status.
+if [[ -z "${STORE_PLIST:-}" ]]; then
+  echo "FAIL: STORE_PLIST is not set; the reviewed app-store-connect ExportOptions plist is required (no cases were run)" >&2
+  exit 1
+fi
+STORE="$STORE_PLIST"
 ADHOC="$ROOT/ExportOptions-ad-hoc.plist"
 pass=0; total=0
 run() {  # $1 name, $2 mode, $3 path, $4 expected exit
