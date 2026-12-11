@@ -17,10 +17,6 @@ final class CashTreesAppDelegate: NSObject, UIApplicationDelegate, UNUserNotific
     ) -> Bool {
         // PushKit + CallKit must be ready before WebView — same as Android MessagingService
         // so a force-quit app still shows the system incoming-call UI and wakes Beamio.
-        #if DEBUG || BEAMIO_QA
-        // QA builds: the SDK crypto host's recovery events (times and states only).
-        BeamioOpenPgpHost.diagnostics = { BeamioQALog.write("pgp-host \($0)") }
-        #endif
         BeamioChainEndpointConfig.apply()
         BeamioVoipIncomingBootstrap.shared.start()
         // A dial that was still ringing when the app last died: cancel it now.
@@ -51,7 +47,7 @@ final class CashTreesAppDelegate: NSObject, UIApplicationDelegate, UNUserNotific
 		if let url = options.urlContexts.first?.url {
 			BeamioDeepLink.accept("ACCEPT scene-url")
 			NSLog("[BeamioDeepLink] scene.urlContexts %@", url.absoluteString)
-			if !Self.handleDebugURL(url) {
+			if !Self.handleSchemeURL(url) {
 				BeamioDeepLink.stashColdOpenURL(url)
 			}
 		} else if let activity = options.userActivities.first(where: {
@@ -70,13 +66,8 @@ final class CashTreesAppDelegate: NSObject, UIApplicationDelegate, UNUserNotific
 	}
 
 	@discardableResult
-	static func handleDebugURL(_ url: URL) -> Bool {
-		if BeamioDeepLink.handleDebugIncomingIfPresent(url) { return true }
-		if BeamioDeepLink.handleDebugDeclineIfPresent(url) { return true }
-		if BeamioDeepLink.handleDebugAnswerIfPresent(url) { return true }
-		if BeamioDeepLink.handleDebugInCallIfPresent(url) { return true }
-		if BeamioDeepLink.handleDebugEndAllIfPresent(url) { return true }
-		if BeamioDeepLink.handleDebugRemoteEndIfPresent(url) { return true }
+	static func handleSchemeURL(_ url: URL) -> Bool {
+		if BeamioDeepLink.handleInCallIfPresent(url) { return true }
 		if BeamioDeepLink.handleBusyChromeRescueIfPresent(url) { return true }
 		return false
 	}
@@ -175,6 +166,21 @@ final class CashTreesAppDelegate: NSObject, UIApplicationDelegate, UNUserNotific
 
 @main
 struct CashTrees_iOSApp: App {
+    static let voiceV4Verification = VoiceV4VerificationDependency(
+        verifyOffer: { BeamioVoiceV4.verifyOffer($0, recipient: $1, nowMs: $2) },
+        verifyAccept: { BeamioVoiceV4.verifyAccept($0, offer: $1, recipient: $2, nowMs: $3) },
+        verifyReceivedAccept: { offer, bridged, accept, eoa, generation, currentGeneration, nowMs in
+            BeamioVoiceV4.verifyReceivedAccept(originalOffer: offer, bridgedOffer: bridged,
+                accept: accept, localEoa: eoa, generation: generation,
+                currentGeneration: currentGeneration, nowMs: nowMs)
+        },
+        buildVerifiedAccept: { offer, ev, eV, callee, generation, currentGeneration, createdAt, nowMs in
+            BeamioVoiceV4.buildVerifiedAccept(offer: offer, ev: ev, eV: eV, callee: callee,
+                generation: generation, currentGeneration: currentGeneration,
+                createdAt: createdAt, nowMs: nowMs)
+        },
+        verifyOfferFailureCode: { BeamioVoiceV4.verifyOfferFailureCode($0, recipient: $1, nowMs: $2) }
+    )
     @UIApplicationDelegateAdaptor(CashTreesAppDelegate.self) private var appDelegate
     @StateObject private var deepLinkStore = CashTreesDeepLinkStore()
 
@@ -182,14 +188,14 @@ struct CashTrees_iOSApp: App {
         WindowGroup {
             ContentView(deepLinkStore: deepLinkStore)
                 .onAppear {
-                    CashTreesWebConsoleRelay.logAppBoot()
+                    CashTreesAppLog.appLogBoot()
                     // After App Store install: restore merchant/coupon + referrer from pasteboard.
                     deepLinkStore.consumeDeferredDeepLinkFromPasteboardIfNeeded()
                 }
                 .onOpenURL { url in
                     BeamioDeepLink.accept("ACCEPT on-open-url")
                     Task { @MainActor in
-                        if CashTreesAppDelegate.handleDebugURL(url) { return }
+                        if CashTreesAppDelegate.handleSchemeURL(url) { return }
                         deepLinkStore.handleIncomingURL(url)
                     }
                 }

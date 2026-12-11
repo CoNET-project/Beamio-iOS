@@ -9,20 +9,20 @@ private let syntheticReqId = 900_000_001
 
 /// Records what the gate hands to the engine and answers with a scripted ack.
 private final class RecordingEngine: PwaWalletSyncEngine {
-    var syncCalls: [(reqId: Int, seq: Int, eoa: String, phrase: String)] = []
+    var syncCalls: [(reqId: Int, phrase: String)] = []
     var prereadCalls: [(reqId: Int, seq: Int)] = []
     var syncAck: [String: Any] = ["type": "ack", "reqId": syntheticReqId, "ok": true, "result": ["sync": "updated"]]
     var prereadAck: [String: Any] = ["type": "ack", "reqId": syntheticReqId, "ok": true, "result": ["code": "confirmed_missing"]]
 
-    var cipherCalls: [(reqId: Int, seq: Int, eoa: String, cipher: [String: Any], passcode: String?)] = []
+    var cipherCalls: [(reqId: Int, cipher: [String: Any], passcode: String)] = []
 
-    func pwaWalletSync(reqId: Int, seq: Int, eoa: String, phrase: String, reply: @escaping ([String: Any]) -> Void) {
-        syncCalls.append((reqId, seq, eoa, phrase))
+    func pwaWalletSync(reqId: Int, phrase: String, reply: @escaping ([String: Any]) -> Void) {
+        syncCalls.append((reqId, phrase))
         reply(syncAck)
     }
 
-    func pwaWalletSyncCipher(reqId: Int, seq: Int, eoa: String, cipher: [String: Any], passcode: String?, reply: @escaping ([String: Any]) -> Void) {
-        cipherCalls.append((reqId, seq, eoa, cipher, passcode))
+    func pwaWalletSyncCipher(reqId: Int, cipher: [String: Any], passcode: String, reply: @escaping ([String: Any]) -> Void) {
+        cipherCalls.append((reqId, cipher, passcode))
         reply(syncAck)
     }
 
@@ -32,21 +32,21 @@ private final class RecordingEngine: PwaWalletSyncEngine {
     }
 }
 
-/// A test double for the SDK's durable reply behaviour: the first answer for a reqId/seq pair is stored and replayed.
+/// A test double for the SDK's durable reply behaviour: the first answer for a reqId is stored and replayed (Option A: the gate passes no seq).
 /// It stands in for the SDK only; it proves the shell passes replays through unchanged, not what the SDK does.
 private final class DurableReplyEngine: PwaWalletSyncEngine {
     let store: ReplyStore
     init(store: ReplyStore) { self.store = store }
 
-    func pwaWalletSync(reqId: Int, seq: Int, eoa: String, phrase: String, reply: @escaping ([String: Any]) -> Void) {
-        let key = "\(reqId):\(seq)"
+    func pwaWalletSync(reqId: Int, phrase: String, reply: @escaping ([String: Any]) -> Void) {
+        let key = "\(reqId)"
         if let stored = store.values[key] { reply(stored); return }
         let ack: [String: Any] = ["type": "ack", "reqId": reqId, "ok": true, "result": ["sync": "updated"]]
         store.values[key] = ack
         reply(ack)
     }
 
-    func pwaWalletSyncCipher(reqId: Int, seq: Int, eoa: String, cipher: [String: Any], passcode: String?, reply: @escaping ([String: Any]) -> Void) {
+    func pwaWalletSyncCipher(reqId: Int, cipher: [String: Any], passcode: String, reply: @escaping ([String: Any]) -> Void) {
         reply(["type": "ack", "reqId": reqId, "ok": false, "error": "write_failed", "reason": "internal_state"])
     }
 
@@ -156,9 +156,11 @@ struct PwaWalletSyncBridgeTests {
         #expect(!canonical(out).contains("eoa"))
     }
 
-    // MARK: forbidden fields (step 2)
+    // MARK: forbidden fields (step 2): retired by owner decision 9 (2026-12-01, "除来源外都取消")
 
-    @Test func credentialFieldsAreRefusedWithoutEchoingTheirValue() {
+    @Test func credentialNamedFieldsAreNotRefusedAndAreNotForwarded() {
+        // Decision 9: the shell keeps only the source check. A credential-named extra field is not a refusal; the gate forwards only
+        // the fields the SDK call takes, so the extra value never reaches the SDK.
         let engine = RecordingEngine()
         let gate = PwaWalletSyncGate(engine: engine)
         let fields = ["privateKeyHex", "privateKey", "PRIVATEKEYHEX", "mnemonic", "recoveryCode", "pin", "password", "seedPhrase"]
@@ -166,10 +168,11 @@ struct PwaWalletSyncBridgeTests {
             var cmd = syncCommand()
             cmd[field] = "SYNTHETIC-VALUE-NOT-REAL"
             let out = run(gate, cmd)
-            #expect(errorOf(out) == "key_over_bridge_refused", "field \(field)")
+            #expect(errorOf(out) == nil, "field \(field) is not refused")
             #expect(!canonical(out).contains("SYNTHETIC-VALUE-NOT-REAL"), "field \(field) is never echoed")
         }
-        #expect(engine.syncCalls.isEmpty)
+        #expect(engine.syncCalls.count == fields.count)
+        #expect(engine.syncCalls.allSatisfy { $0.phrase == syntheticPhrase })
     }
 
     @Test func similarButNonCredentialFieldNamesAreNotRefused() {
@@ -182,12 +185,15 @@ struct PwaWalletSyncBridgeTests {
         #expect(engine.syncCalls.count == 1, "only whole credential names are refused")
     }
 
-    @Test func forbiddenFieldBeatsFormatError() {
+    @Test func extraCredentialFieldDoesNotRefuseAndThePhraseFormatIsNotChecked() {
+        // Decision 9: phrase format is the SDK's decision; the shell forwards what it was sent.
         let engine = RecordingEngine()
         let gate = PwaWalletSyncGate(engine: engine)
         var cmd = syncCommand(phrase: "too short")
         cmd["mnemonic"] = syntheticPhrase
-        #expect(errorOf(run(gate, cmd)) == "key_over_bridge_refused")
+        #expect(errorOf(run(gate, cmd)) == nil)
+        #expect(engine.syncCalls.count == 1)
+        #expect(engine.syncCalls.first?.phrase == "too short")
     }
 
     @Test func untrustedBeatsForbiddenField() {
@@ -214,58 +220,69 @@ struct PwaWalletSyncBridgeTests {
         #expect(engine.syncCalls.isEmpty)
     }
 
-    @Test func badSeqIsBadRequestWithReqIdEchoed() {
+    @Test func syncCallsDoNotReadOrForwardSeq() {
+        // Option A: pwaWalletSync and pwaWalletSyncCipher take no seq. A missing or malformed seq is not
+        // refused, and no seq reaches the engine: the SDK 640d07f7 public calls take none.
         let engine = RecordingEngine()
         let gate = PwaWalletSyncGate(engine: engine)
-        // errata E3: seq lower bound is 0; negatives, non-integers, strings, booleans and values above 2^53-1 are bad_request
-        for bad in [-1, -3, "5", false, true, 2.5, 9_007_199_254_740_992] as [Any] {
-            let out = run(gate, syncCommand(seq: bad))
-            #expect(errorOf(out) == "bad_request", "seq \(bad)")
-            #expect(ackOf(out)["reqId"] as? Int == syntheticReqId)
-        }
         var missing = syncCommand()
         missing.removeValue(forKey: "seq")
-        #expect(errorOf(run(gate, missing)) == "bad_request")
-        #expect(engine.syncCalls.isEmpty)
+        #expect(errorOf(run(gate, missing)) == nil, "a plaintext sync without seq is not refused")
+        for bad in [-1, "5", 2.5, true] as [Any] {
+            #expect(errorOf(run(gate, syncCommand(seq: bad))) == nil, "a plaintext sync with seq \(bad) is not refused")
+        }
+        #expect(engine.syncCalls.count == 5, "every plaintext sync reaches the engine")
+        let cipher: [String: Any] = ["type": "pwaWalletSync", "reqId": syntheticReqId, "cipher": ["v": 3], "passcode": "246813"]
+        #expect(errorOf(run(gate, cipher)) == nil, "a cipher sync without seq or eoa is not refused")
+        #expect(engine.cipherCalls.count == 1, "the cipher sync reaches the engine")
     }
 
-    @Test func seqZeroIsAcceptedAndPassedToTheEngine() {
-        // errata E3: 0 is a legal seq; whether it is stale is the SDK's decision (highest accepted seq).
+    @Test func prereadStillRequiresAValidSeq() {
+        // Option A keeps the seq check on nativeMnemonicPreread only (lower bound 0, errata E3).
+        let engine = RecordingEngine()
+        let gate = PwaWalletSyncGate(engine: engine)
+        var missing = prereadCommand()
+        missing.removeValue(forKey: "seq")
+        let outMissing = run(gate, missing)
+        #expect(errorOf(outMissing) == "bad_request")
+        #expect(ackOf(outMissing)["reqId"] as? Int == syntheticReqId)
+        for bad in [-1, "1", 2.5, true] as [Any] {
+            #expect(errorOf(run(gate, prereadCommand(seq: bad))) == "bad_request", "preread seq \(bad)")
+        }
+        #expect(engine.prereadCalls.isEmpty, "a preread with a bad seq never reaches the engine")
+    }
+
+    @Test func seqZeroIsPassedToThePrereadEngine() {
+        // errata E3: 0 is a legal preread seq. Sync takes no seq (Option A), so 0 has no effect on sync.
         let engine = RecordingEngine()
         let gate = PwaWalletSyncGate(engine: engine)
         _ = run(gate, syncCommand(seq: 0))
         #expect(engine.syncCalls.count == 1)
-        #expect(engine.syncCalls.first?.seq == 0)
         _ = run(gate, prereadCommand(seq: 0))
         #expect(engine.prereadCalls.count == 1)
         #expect(engine.prereadCalls.first?.seq == 0)
     }
 
-    @Test func badEoaIsBadRequest() {
+    @Test func eoaIsIgnoredAndIsNotRequiredForPlainSync() {
         let engine = RecordingEngine()
         let gate = PwaWalletSyncGate(engine: engine)
-        let bad = [
-            "0x1111111111111111111111111111111111111111".uppercased(),
-            "0X1111111111111111111111111111111111111111",
-            "1111111111111111111111111111111111111111",
-            "0x111111111111111111111111111111111111111",
-            "0x11111111111111111111111111111111111111111",
-            "0x111111111111111111111111111111111111111g",
-            "",
-        ]
-        for value in bad {
-            #expect(errorOf(run(gate, syncCommand(eoa: value))) == "bad_request", "eoa \(value)")
-        }
-        #expect(errorOf(run(gate, syncCommand(eoa: NSNull()))) == "bad_request")
-        #expect(engine.syncCalls.isEmpty)
+        var missing = syncCommand()
+        missing.removeValue(forKey: "eoa")
+        #expect(errorOf(run(gate, missing)) == nil)
+        #expect(errorOf(run(gate, syncCommand(eoa: NSNull()))) == nil)
+        #expect(errorOf(run(gate, syncCommand(eoa: 1))) == nil)
+        #expect(engine.syncCalls.count == 3)
+        #expect(engine.syncCalls.allSatisfy { $0.phrase == syntheticPhrase })
     }
 
-    @Test func badPhraseIsBadRequest() {
+    @Test func phraseTextIsForwardedUnchecked_butANonStringWithoutCipherIsBadRequest() {
+        // Decision 9: the mnemonic format is the SDK's decision. Neither a phrase string nor a cipher object means there is nothing to save:
+        // a structural refusal (Q-H3, kept until the project owner answers).
         let engine = RecordingEngine()
         let gate = PwaWalletSyncGate(engine: engine)
         let eleven = Array(repeating: "abandon", count: 11).joined(separator: " ")
         let thirteen = Array(repeating: "abandon", count: 13).joined(separator: " ")
-        let bad = [
+        let texts = [
             eleven,
             thirteen,
             syntheticPhrase.replacingOccurrences(of: " about", with: "  about"),
@@ -275,11 +292,12 @@ struct PwaWalletSyncBridgeTests {
             syntheticPhrase.replacingOccurrences(of: "about", with: "abou1"),
             "",
         ]
-        for value in bad {
-            #expect(errorOf(run(gate, syncCommand(phrase: value))) == "bad_request", "phrase word count \(value.split(separator: " ").count)")
+        for value in texts {
+            #expect(errorOf(run(gate, syncCommand(phrase: value))) == nil, "phrase \(value.split(separator: " ").count) words is forwarded")
         }
+        #expect(engine.syncCalls.count == texts.count)
         #expect(errorOf(run(gate, syncCommand(phrase: NSNull()))) == "bad_request")
-        #expect(engine.syncCalls.isEmpty)
+        #expect(engine.syncCalls.count == texts.count)
     }
 
     @Test func wellFormedPhraseLengthsReachTheEngine() {
@@ -299,7 +317,6 @@ struct PwaWalletSyncBridgeTests {
         cmd["extra"] = "ignored"
         _ = run(gate, cmd)
         #expect(engine.syncCalls.count == 1)
-        #expect(engine.syncCalls[0].eoa == syntheticEoa)
         #expect(engine.syncCalls[0].phrase == syntheticPhrase)
     }
 
@@ -330,7 +347,7 @@ struct PwaWalletSyncBridgeTests {
         engine.syncAck = ["type": "ack", "reqId": syntheticReqId, "ok": false, "error": "stale_seq"]
         let out = run(PwaWalletSyncGate(engine: engine), syncCommand(seq: 1))
         #expect(errorOf(out) == "stale_seq")
-        #expect(engine.syncCalls.first?.seq == 1, "the sequence number reaches the engine, which decides staleness")
+        #expect(engine.syncCalls.count == 1, "the sync reaches the engine, which answers stale_seq itself; the gate does not rewrite it")
     }
 
     // MARK: nativeMnemonicPreread
@@ -468,13 +485,14 @@ struct PwaWalletSyncBridgeTests {
         #expect(canonical(ackOf(run(PwaWalletSyncGate(engine: engine), prereadCommand()))) == canonical(error))
     }
 
-    @Test func prereadWithCredentialFieldIsRefused() {
+    @Test func prereadWithCredentialFieldIsNotRefused() {
+        // Decision 9: a credential-named field on the preread is not a refusal; the preread takes no input from the request.
         let engine = RecordingEngine()
         var cmd = prereadCommand()
         cmd["privateKeyHex"] = "SYNTHETIC-VALUE-NOT-REAL"
         let out = run(PwaWalletSyncGate(engine: engine), cmd)
-        #expect(errorOf(out) == "key_over_bridge_refused")
-        #expect(engine.prereadCalls.isEmpty)
+        #expect(errorOf(out) == nil)
+        #expect(engine.prereadCalls.count == 1)
     }
 
     @Test func prereadBadSeqIsBadRequest() {
@@ -484,15 +502,24 @@ struct PwaWalletSyncBridgeTests {
         #expect(engine.prereadCalls.isEmpty)
     }
 
-    @Test func prereadWithPhraseIsRefusedWithoutEchoingIt() {
-        // errata E1: the phrase exception covers pwaWalletSync only; a preread request carrying a phrase is refused
+    @Test func prereadWithPhraseIsNotRefusedAndThePhraseIsNeverEchoed() {
+        // Decision 9 retires the errata E1 refusal. The preread takes no phrase, so the phrase is not passed on, and nothing echoes it.
         let engine = RecordingEngine()
         var cmd = prereadCommand()
         cmd["phrase"] = syntheticPhrase
         let out = run(PwaWalletSyncGate(engine: engine), cmd)
-        #expect(errorOf(out) == "key_over_bridge_refused")
-        #expect(engine.prereadCalls.isEmpty)
+        #expect(errorOf(out) == nil)
+        #expect(engine.prereadCalls.count == 1)
         #expect(!canonical(out).contains(syntheticPhrase))
+    }
+
+    @Test func engineAnswerWithUnchangedFoldIsReturnedVerbatim() {
+        // The shell does not rely on, or fold, an `unchanged` answer: the SDK's ack reaches the page as it was given.
+        let answer: [String: Any] = ["type": "ack", "reqId": syntheticReqId, "ok": true, "result": ["sync": "unchanged"]]
+        let engine = RecordingEngine()
+        engine.syncAck = answer
+        let out = run(PwaWalletSyncGate(engine: engine), syncCommand())
+        #expect(canonical(ackOf(out)) == canonical(answer))
     }
 
     // MARK: routing of both body shapes (review finding 1: a flat body must not bypass the gate)

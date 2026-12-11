@@ -2,12 +2,12 @@
   "status": "frozen",
   "not_frozen": false,
   "freeze_kind": "pm-delegated-freeze",
-  "version": "0.53.51",
-  "zip_name": "SilentPassUI-0.53.51.zip",
-  "zip_sha256": "24dad62301c15a7c1c2a4ff33b5d0005f44b3c056c0bc2ded58954721466e355",
-  "commit": "13557649739b115a51b11e6823029b45ab82603c",
-  "main_bundle": "static/js/main.9e38540c.js",
-  "file_count": 104,
+  "version": "0.53.84",
+  "zip_name": "SilentPassUI-0.53.84.zip",
+  "zip_sha256": "7620f41180772c1b08d8b8ab3affe6bf76f3e07368f5bdda19ce0407e3243dc4",
+  "commit": "732633d5423b81c3ce1e69839ad8d15db732e705",
+  "main_bundle": "static/js/main.90bfa414.js",
+  "file_count": 108,
   "void": [
     "9f8969d372ebf81907cd64e2d65c78f2c264ad9af4159b0a46b7b83d13844bc6",
     "427b9b0928a0f515924e413922df3b9953228d31780fb786aeb88d5a07771998",
@@ -26,6 +26,12 @@
     "18ef91baca604964278ed6c7380a764a7963d92587db5071a5730c5dd663749e",
     "3b622ee26bef01ab8c186d8b705ec95cee88ed83456822e4f8b16b24fd637069",
     "dfb9d6cf0b2218b7f3465f526f8e28435f1b0f384aa940ddc23a8b0e50f4f79e",
-    "989dc64c8cc0c2316dd08c543a556b04bcad9d133790541e384001ca1065cef0"
+    "989dc64c8cc0c2316dd08c543a556b04bcad9d133790541e384001ca1065cef0",
+    "55a6b549eb84cf2e1391b76211039d416d219b7eb19d3f70511fd86f38cc569a",
+    "24dad62301c15a7c1c2a4ff33b5d0005f44b3c056c0bc2ded58954721466e355",
+    "78b38bdb3b3fd9be03901d3d691ea00e9f8a19cb58df97425d7e96f91185cf1e",
+    "9a66f53dd59cf3aa7073c91c7661477088a8959e0776ec2600dab12d72120afc",
+    "d11783bde429b5e9a4c9d3b463b6b9ec1a8338e3712e0c66caabba8467267baf",
+    "bfd58fbd97030a08d4cb57feec96f1786ccfbd0b3824f3c312c7406e754d08ff"
   ]
 }

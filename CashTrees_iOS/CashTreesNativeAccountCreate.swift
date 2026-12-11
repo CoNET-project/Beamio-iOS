@@ -36,7 +36,6 @@ final class CashTreesAccountCreateSession {
         if running { lock.unlock(); return true }
         running = true
         lock.unlock()
-        BeamioQALog.write("native account create started")
         work { [weak self] in
             guard let self else { return }
             var outcome = self.create()
@@ -47,10 +46,6 @@ final class CashTreesAccountCreateSession {
                 attempts += 1
             }
             self.lock.lock(); self.running = false; self.lock.unlock()
-            switch outcome {
-            case .ok: BeamioQALog.write("native account create ok")
-            case .failed(let code): BeamioQALog.write("native account create \(code.rawValue)")
-            }
         }
         return true
     }
@@ -84,6 +79,16 @@ enum CashTreesAccountCreateBridge {
     static let capability = "account.page-create.v1"
 
     static func handles(_ action: String) -> Bool { action == registerAction || action == secureScreenAction }
+
+    /// Each check on its own (the capability is a hint for the page, never trust): the main frame, the fixed local origin
+    /// (`cashtrees-local://localhost`, no port), and the shell's bundle trust (NativeBridgeTrust) for this message.
+    static func isTrustedSource(isMainFrame: Bool, scheme: String, host: String, port: Int, bundleTrusted: Bool) -> Bool {
+        isMainFrame
+            && scheme.lowercased() == CashTreesPWAScheme.scheme
+            && host.lowercased() == CashTreesPWAScheme.host
+            && port == 0
+            && bundleTrusted
+    }
 
     /// The SDK command for a trusted `accountCreateRegister` body, or nil (bad_request). Only `reqId`, `tag` and `password`
     /// are carried; their contents are judged by the SDK.

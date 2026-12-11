@@ -1,0 +1,810 @@
+import ConetChatSDK
+import Foundation
+
+/// Classifies a CallKit end of an incoming ring. Pure: the caller supplies the ring length and whether the end was a
+/// silent local end, so no CallKit state is read here.
+enum VoiceV4RingEndClassifier {
+    /// True when the ring reached the system ring time, which is treated as a timeout and sends no reject.
+    static func isRingTimeout(ringSeconds: TimeInterval) -> Bool {
+        ringSeconds >= BeamioNativeVoiceSignaling.systemRingTimeoutSeconds
+    }
+
+    /// True for a user decline on the system surface or the lock screen: not a silent local end and not a ring timeout.
+    static func isUserDecline(silentLocalEnd: Bool, ringSeconds: TimeInterval) -> Bool {
+        !silentLocalEnd && !isRingTimeout(ringSeconds: ringSeconds)
+    }
+}
+
+/// Owns the live V4 call independently of the WebView. All entry points are
+/// called on the main queue, including CallKit's delegate callbacks.
+/// Pure admission rule for a post-connect voice_end_v1 (《通话协议》§5A, post-connect exception).
+/// All four must hold; any one failing drops the signal silently:
+/// 1. the verified sender is this call's peer;
+/// 2. callId and sessionId are this call's;
+/// 3. `to` is the local EOA;
+/// 4. the time window, the same as accept: createdAt is at most 300 s ahead of now, and now is not past expiresAt.
+enum VoiceV4PeerEndRule {
+    static func admit(callId: String, sessionId: String, from: String, inner: [String: Any],
+                      call: (callId: String, sessionId: String, peer: String, local: String), nowMs: Int64) -> Bool {
+        // 1
+        guard from.lowercased() == call.peer.lowercased() else { return false }
+        // 2
+        guard callId == call.callId, sessionId == call.sessionId,
+              inner["callId"] as? String == call.callId, inner["sessionId"] as? String == call.sessionId
+        else { return false }
+        // 3
+        guard let to = (inner["to"] as? String)?.lowercased(), to == call.local.lowercased() else { return false }
+        // 4
+        guard let createdAt = OfferV4Verifier.integer(inner["createdAt"]), createdAt <= nowMs + 300_000,
+              let expiresAt = OfferV4Verifier.integer(inner["expiresAt"]), nowMs <= expiresAt
+        else { return false }
+        return true
+    }
+}
+
+final class VoiceV4HostCall {
+    static let shared = VoiceV4HostCall(verification: CashTrees_iOSApp.voiceV4Verification)
+
+    /// CallKit and the device media can be substituted together in the SI
+    /// fixture. The host ledger, signer, bridge events and transports stay live.
+    struct SystemIO {
+        var hasCall: () -> Bool
+        var isRinging: (String, String) -> Bool
+        var report: (String, String, @escaping (Error?) -> Void) -> Void
+        var start: (String, String, String) -> Void
+        var connected: (String, String, Bool) -> Void
+        var closeSurface: (String) -> Void
+        var deactivateAudio: () -> Void
+        var end: (String, String) -> Void
+        var legacyEnded: (String, String) -> Void
+        var mediaReceived: (UInt8, Data) -> Void
+
+        static let callKit = SystemIO(
+            hasCall: { BeamioVoipIncomingBootstrap.shared.callKit.isBusyExcluding(callId: "", sessionId: "") },
+            isRinging: { BeamioVoipIncomingBootstrap.shared.callKit.hasLiveIncoming(forCallId: $0, sessionId: $1) },
+            report: { callId, sid, done in
+                BeamioVoipIncomingBootstrap.shared.reportIncomingCallKit(callId: callId, sessionId: sid,
+                    peerAddress: "", displayName: "Beamio", completion: done)
+            },
+            start: { callId, sid, peer in
+                BeamioVoipIncomingBootstrap.shared.callKit.startOutgoing(callId: callId, handle: "Beamio", sessionId: sid)
+                BeamioInCallScreenModel.shared.beginOutgoing(callId: callId, sessionId: sid, address: peer)
+            },
+            connected: { callId, sid, outgoing in
+                if outgoing {
+                    BeamioVoipIncomingBootstrap.shared.callKit.markOutgoingConnected(callId: callId, sessionId: sid)
+                }
+                BeamioCallTonePlayer.shared.stopRingback(reason: "voice-v4-ready")
+                BeamioInCallScreenModel.shared.markConnected(callId: callId)
+            },
+            closeSurface: { BeamioInCallScreenModel.shared.end(callId: $0, waitForVideo: true) },
+            deactivateAudio: { BeamioVoipIncomingBootstrap.shared.callKit.deactivateV4Audio() },
+            end: { BeamioVoipIncomingBootstrap.shared.callKit.endV4(callId: $0, sessionId: $1) },
+            legacyEnded: { BeamioVoipIncomingBootstrap.shared.emitCallActionToWeb("callEnded", callId: $0, sessionId: $1) },
+            mediaReceived: { kind, payload in
+                if kind == 1 { BeamioNativeVoiceChannel.shared.deliverV4Video(payload) }
+            }
+        )
+    }
+
+    struct AudioIO {
+        let start: (@escaping (Data) -> Void) -> Void
+        let stop: () -> Void
+        let setMuted: (Bool) -> Void
+        let play: (Data) -> Void
+
+        static func device() -> Self {
+            let audio = VoiceV4Audio()
+            return Self(start: audio.start, stop: audio.stop, setMuted: audio.setMuted, play: audio.play)
+        }
+    }
+
+    private final class Authorization {
+        private let lock = NSLock()
+        private var valid = true
+
+        func cancel() { lock.lock(); defer { lock.unlock() }; valid = false }
+        func isValid() -> Bool { lock.lock(); defer { lock.unlock() }; return valid }
+    }
+
+    private final class Call {
+        let offer: [String: Any]
+        let eoa: String
+        let peer: String
+        let callId: String
+        let sessionId: String
+        let role: VoiceV4RuntimeSession.Role
+        var deadline: Int64
+        var generation: String?
+        var started = false
+        var shown = false
+        var unlocked = false
+        var authorized = false
+        let authorization = Authorization()
+        var unlockRequests = Set<Int>()
+        var unlockInFlight: Int?
+        var transport: VoiceV4RelayTransport?
+        var active = false
+        var acceptSignature: String?
+        var clearOwnOffer: (() -> Void)?
+        var fetchedOffer: (armor: String, line: String)?
+        /// Callee accept held until both own listens are ready (relay announce §5.2).
+        var pendingAccept: [String: Any]?
+        /// Declined reject pre-sealed while the call rings. It lives with this call object only, so it is dropped
+        /// when the call ends.
+        var preparedDeclined: VoiceV4PreparedReject?
+
+        init?(offer: [String: Any], role: VoiceV4RuntimeSession.Role, generation: String? = nil) {
+            guard let from = offer["from"] as? String, let to = offer["to"] as? String,
+                  let callId = offer["callId"] as? String, let sessionId = offer["sessionId"] as? String,
+                  let created = OfferV4Verifier.integer(offer["createdAt"]),
+                  let expires = OfferV4Verifier.integer(offer["expiresAt"]) else { return nil }
+            self.offer = offer
+            // Account pointer compares lowercased; normalize so JSON-reparsed / mixed-case EOAs still match.
+            self.eoa = (role == .caller ? from : to).lowercased()
+            self.peer = (role == .caller ? to : from).lowercased()
+            self.callId = callId
+            self.sessionId = sessionId
+            self.role = role
+            self.deadline = min(expires, created + 60_000)
+            self.generation = generation
+        }
+
+        var identity: [String: Any]? {
+            guard let generation else { return nil }
+            return ["callId": callId, "sessionId": sessionId, "eoa": eoa, "generation": generation]
+        }
+
+        func matches(_ body: [String: Any]) -> Bool {
+            guard let identity else { return false }
+            return identity.allSatisfy { body[$0.key] as? String == $0.value as? String }
+        }
+    }
+
+    private let audio: AudioIO
+    private let verification: VoiceV4VerificationDependency
+    private let answerFactory: VoiceV4HostAnswerFactory
+    private var call: Call?
+    private var audioActivated = false
+    private var audioReorder: VoiceV4AudioReorderQueue?
+    private var deadlineTimer: DispatchSourceTimer?
+    /// Verified pre-answer cancels held until their ring window closes, keyed by "callId:sessionId".
+    private var pendingCancels: [String: (from: String, until: Int64)] = [:]
+    private var emit: (([String: Any], (() -> Void)?) -> Void)?
+    private var readyEoa: String?
+    private let system: SystemIO
+    private let relayIO: (String, String) -> VoiceV4RelayTransport.IO
+
+    init(verification: VoiceV4VerificationDependency,
+         system: SystemIO = .callKit,
+         audio: AudioIO = .device(),
+         relayIO: @escaping (String, String) -> VoiceV4RelayTransport.IO = VoiceV4RelayTransport.liveIO) {
+        self.verification = verification
+        self.system = system
+        self.audio = audio
+        self.relayIO = relayIO
+        self.answerFactory = VoiceV4HostAnswerFactory(verification: verification)
+    }
+
+    func pageReady(eoa: String, emit: @escaping ([String: Any], (() -> Void)?) -> Void) {
+        guard Self.current(eoa) else { return }
+        if let call, call.eoa != eoa { finish(call, cause: nil) }
+        if let old = readyEoa, old != eoa { self.emit?(["action": "voiceV4NativeReady", "eoa": old, "ready": false], nil) }
+        self.emit = emit
+        readyEoa = eoa
+        send(["action": "voiceV4NativeReady", "eoa": eoa, "ready": true]) { [weak self] in
+            guard let self, let call = self.call, call.eoa == eoa else { return }
+            self.admitFetchedOffer(call)
+            self.sendUnlock(call)
+        }
+    }
+
+    func runtimeReady(eoa: String) -> Bool {
+        readyEoa == eoa && Self.current(eoa)
+    }
+
+    static func mayAwaitColdOffer(callId: String, sessionId: String) -> Bool {
+        OfferV4Verifier.hex32(callId) && OfferV4Verifier.hex32(sessionId) &&
+            !hasEnded(callId: callId, sessionId: sessionId)
+    }
+
+    static func hasEnded(callId: String, sessionId: String) -> Bool {
+        OfferV4Verifier.hex32(callId) && OfferV4Verifier.hex32(sessionId) &&
+            BeamioNativeVoiceSignaling.wasStrictEnded(callId: callId, sessionId: sessionId)
+    }
+
+    func pageGone() {
+        emit = nil
+        readyEoa = nil
+        guard let call else { return }
+        if call.role == .callee, call.started, !call.authorized, call.generation != nil {
+            call.generation = VoiceV4UnlockWaits.freshGeneration()
+            call.shown = false
+            call.unlocked = false
+            call.unlockRequests.removeAll()
+            call.unlockInFlight = nil
+            if call.generation == nil { finish(call, cause: nil) }
+        } else if call.role == .caller || call.authorized {
+            finish(call, cause: nil)
+        }
+    }
+
+    @discardableResult func retainOutgoing(_ ack: [String: Any], reset: @escaping () -> Void) -> Bool {
+        guard call == nil, let generation = ack["generation"] as? String,
+              let result = ack["result"] as? [String: Any], let offer = result["offer"] as? [String: Any],
+              let next = Call(offer: offer, role: .caller, generation: generation),
+              runtimeReady(eoa: next.eoa), Self.now() < next.deadline else { return false }
+        next.clearOwnOffer = reset
+        call = next
+        startDeadline(for: next)
+        return true
+    }
+
+    func startOutgoing(_ body: [String: Any]) -> Bool {
+        guard let call, call.role == .caller, !call.started, runtimeReady(eoa: call.eoa),
+              Self.now() < call.deadline, !system.hasCall(),
+              let offer = VoiceV4SystemCallOffer.verifyOutbound(body, localEoa: call.eoa, nowMs: Self.now(),
+                                                                 verification: verification),
+              NSDictionary(dictionary: offer).isEqual(to: call.offer) else { return false }
+        call.started = true
+        system.start(call.callId, call.sessionId, call.peer)
+        return true
+    }
+
+    func accept(_ body: [String: Any]) -> Bool {
+        guard let call, call.role == .caller, call.started, call.matches(body),
+              runtimeReady(eoa: call.eoa), Self.now() < call.deadline,
+              let accept = body["accept"] as? [String: Any], let signature = accept["sig"] as? String else { return false }
+        if let first = call.acceptSignature { return first == signature }
+        return openTransport(for: call, accept: accept)
+    }
+
+    func reportFromPage(_ body: [String: Any]) {
+        let eoa = BeamioNativeAccountPointer.get().lowercased()
+        guard runtimeReady(eoa: eoa),
+              let offer = VoiceV4SystemCallOffer.verifyInbound(body, localEoa: eoa, nowMs: Self.now(),
+                                                                verification: verification)
+        else { return }
+        retainIncoming(offer)
+    }
+
+    /// Entry from the native mailbox observer. Authenticate both layers even
+    /// when there is no WebView and do not infer an offer from push metadata.
+    static func observe(line: String, from: String, callId: String? = nil, sessionId: String? = nil) {
+        guard let offer = verifiedEnvelopeOffer(line: line, from: from, callId: callId, sessionId: sessionId)
+        else { return }
+        DispatchQueue.main.async { shared.retainIncoming(offer) }
+    }
+
+    static func verifiedEnvelopeOffer(line: String, from: String, callId: String? = nil,
+                                      sessionId: String? = nil) -> [String: Any]? {
+        guard line.utf8.count <= 48_000 else { return nil }
+        guard let envelope = BeamioVoiceOfferIdentity.parseEnvelope(line),
+              envelope.from.lowercased() == from,
+              let data = envelope.text.data(using: .utf8),
+              let offer = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              OfferV4Verifier.integer(offer["proto"]) == 4,
+              offer["from"] as? String == from,
+              callId == nil || offer["callId"] as? String == callId,
+              sessionId == nil || offer["sessionId"] as? String == sessionId,
+              BeamioNativeEthSigner.recoverEip191Address(message: envelope.text, signature: envelope.signMessage) == from
+        else { return nil }
+        return offer
+    }
+
+    /// Binds a fetched offer to the account that decrypted it. It reads only the offer and the
+    /// arguments, never `call`, so a cold start that rings before the chat line still passes.
+    static func fetchedOfferTargetsDecryptAccount(_ offer: [String: Any], callId: String, sessionId: String,
+                                                  decryptEoa: String) -> Bool {
+        guard let to = (offer["to"] as? String)?.lowercased(),
+              to == decryptEoa.lowercased(),
+              Self.current(to),
+              offer["callId"] as? String == callId,
+              offer["sessionId"] as? String == sessionId else { return false }
+        return true
+    }
+
+    func receiveFetchedOffer(line: String, armor: String, callId: String, sessionId: String, decryptEoa: String) {
+        guard let envelope = BeamioVoiceOfferIdentity.parseEnvelope(line),
+              let offer = Self.verifiedEnvelopeOffer(line: line, from: envelope.from.lowercased(),
+                  callId: callId, sessionId: sessionId),
+              Self.fetchedOfferTargetsDecryptAccount(offer, callId: callId, sessionId: sessionId,
+                  decryptEoa: decryptEoa) else { return }
+        // A decline made after the app was killed: reject the verified offer once and never ring it.
+        if VoiceV4PreconnectRejectSender.takeKillPathDecline(callId: callId, sessionId: sessionId, nowMs: Self.now()) {
+            VoiceV4PreconnectRejectSender.sendOnce(offer: offer, reason: "declined")
+            return
+        }
+        retainIncoming(offer)
+        guard let call, call.role == .callee, owns(callId: callId, sessionId: sessionId),
+              NSDictionary(dictionary: offer).isEqual(to: call.offer) else { return }
+        call.fetchedOffer = (armor, line)
+        admitFetchedOffer(call)
+    }
+
+    private func admitFetchedOffer(_ call: Call) {
+        guard let source = call.fetchedOffer, Self.current(call.eoa) else { return }
+        if BeamioConetChatModule.admitFetchedVoiceOffer(armor: source.armor, plaintext: source.line,
+            eoa: call.eoa, callId: call.callId, sessionId: call.sessionId) {
+            call.fetchedOffer = nil
+        }
+    }
+
+    /// Soft CallKit report for a verified V4 offer. Order: Call shape → busy → A1-2 off-main →
+    /// A1-1 declined (no ring) or CallKit report. PushKit already reported on its own path.
+    func retainIncoming(_ offer: [String: Any]) {
+        guard let next = Call(offer: offer, role: .callee),
+              Self.current(next.eoa), Self.now() < next.deadline else { return }
+        let alreadyRinging = system.isRinging(next.callId, next.sessionId)
+        // Busy: another call is live on this device, or the system already has a call that is not this ring.
+        // Busy runs before the relay-key check so a second call never waits on guardian.
+        let otherCallLive = (call != nil && !owns(callId: next.callId, sessionId: next.sessionId))
+            || (call == nil && !alreadyRinging && system.hasCall())
+        if otherCallLive {
+            if mayAnswerBusy(next) {
+                VoiceV4PreconnectRejectSender.sendOnce(offer: offer, reason: "busy")
+            }
+            return
+        }
+        guard mayRing(next) else { return }
+        guard alreadyRinging || !system.hasCall() else { return }
+        // Already on CallKit (e.g. PushKit reported): keep local ownership without re-checking relays here.
+        if alreadyRinging {
+            admitRinging(next, offer: offer, alreadyRinging: true)
+            return
+        }
+        let eoa = next.eoa
+        let callId = next.callId
+        let sessionId = next.sessionId
+        let nowMs = Self.now()
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            let code = self.verification.verifyOfferFailureCode(offer, eoa, nowMs)
+            DispatchQueue.main.async {
+                // A later soft offer or an ended call must not still ring this one.
+                if BeamioNativeVoiceSignaling.wasLocallyEnded(callId: callId, sessionId: sessionId)
+                    || BeamioNativeVoiceSignaling.wasStrictEnded(callId: callId, sessionId: sessionId) {
+                    return
+                }
+                if let code, code == VoiceV4Admission.relayKeyCheckFailed {
+                    // A1-1: relay check failed — no CallKit, no host call cache; I-6 declined once (deduped).
+                    VoiceV4PreconnectRejectSender.sendOnce(offer: offer, reason: "declined")
+                    BeamioNativeVoiceSignaling.markLocallyEnded(callId: callId, sessionId: sessionId)
+                    return
+                }
+                if code != nil { return } // other verify failures stay silent (no ring)
+                guard self.mayRing(next), !self.system.hasCall() else { return }
+                self.admitRinging(next, offer: offer, alreadyRinging: false)
+            }
+        }
+    }
+
+    private func admitRinging(_ next: Call, offer: [String: Any], alreadyRinging: Bool) {
+        call = next
+        startDeadline(for: next)
+        VoiceV4PreconnectRejectSender.prearmDeclined(offer: offer) { [weak next] prepared in
+            next?.preparedDeclined = prepared
+        }
+        if !alreadyRinging {
+            system.report(next.callId, next.sessionId) { [weak self, weak next] error in
+                guard error != nil else { return }
+                DispatchQueue.main.async {
+                    guard let self, let next, self.call === next else { return }
+                    self.finish(next, cause: nil)
+                }
+            }
+        }
+    }
+
+    /// Post-connect exception (《通话协议》§5A): on an active call, a verified voice_end_v1 that passes all four conditions of
+    /// `VoiceV4PeerEndRule` ends the call as `authenticated_peer_end` (the existing cause for the peer's own signed end).
+    /// Anything else is silently ignored here.
+    @discardableResult
+    func peerEndedAfterConnect(callId: String, sessionId: String, from: String, inner: [String: Any]) -> Bool {
+        guard let call, call.active, Self.current(call.eoa) else { return false }
+        guard VoiceV4PeerEndRule.admit(callId: callId, sessionId: sessionId, from: from, inner: inner,
+                                       call: (call.callId, call.sessionId, call.peer, call.eoa),
+                                       nowMs: Self.now()) else { return false }
+        finish(call, cause: .authenticatedPeerEnd)
+        return true
+    }
+
+    /// A verified pre-answer cancel from the peer (`voice_end_v1` or `voice_call_timeout_v1`). It ends the ringing
+    /// system call only when callId, sessionId and the sender (the caller of that ring) all match and the call has not
+    /// been answered. A cancel with no matching ring yet is held in memory until its ring window closes, so an offer
+    /// that lands later does not ring.
+    func peerCancelled(callId: String, sessionId: String, from: String) {
+        let sender = from.lowercased()
+        if let call, owns(callId: callId, sessionId: sessionId) {
+            guard call.role == .callee, !call.started, !call.authorized, call.peer == sender else { return }
+            finish(call, cause: nil)
+            return
+        }
+        guard !BeamioNativeVoiceSignaling.wasStrictEnded(callId: callId, sessionId: sessionId) else { return }
+        let now = Self.now()
+        pendingCancels = pendingCancels.filter { $0.value.until >= now }
+        pendingCancels[Self.cancelKey(callId: callId, sessionId: sessionId)] = (sender, now + 60_000)
+    }
+
+    /// The ring guards shared before admitting an incoming offer. Consumes a held cancel that matches this offer.
+    private func mayRing(_ next: Call) -> Bool {
+        call == nil
+            && !BeamioNativeVoiceSignaling.wasStrictEnded(callId: next.callId, sessionId: next.sessionId)
+            && !BeamioNativeVoiceSignaling.wasLocallyEnded(callId: next.callId, sessionId: next.sessionId)
+            && !takePendingCancel(next)
+    }
+
+    /// A busy reply is owed only for a live offer: not ended, not locally ended, and not cancelled by its caller first.
+    /// Unlike `mayRing`, this never consumes a held cancel.
+    private func mayAnswerBusy(_ next: Call) -> Bool {
+        guard !BeamioNativeVoiceSignaling.wasStrictEnded(callId: next.callId, sessionId: next.sessionId),
+              !BeamioNativeVoiceSignaling.wasLocallyEnded(callId: next.callId, sessionId: next.sessionId)
+        else { return false }
+        let key = Self.cancelKey(callId: next.callId, sessionId: next.sessionId)
+        guard let held = pendingCancels[key], held.from == next.peer else { return true }
+        return held.until < Self.now()
+    }
+
+    /// True when a verified cancel from this offer's caller arrived first. The held entry is consumed; the offer must not ring.
+    private func takePendingCancel(_ next: Call) -> Bool {
+        let key = Self.cancelKey(callId: next.callId, sessionId: next.sessionId)
+        guard let held = pendingCancels[key], held.from == next.peer else { return false }
+        pendingCancels[key] = nil
+        return held.until >= Self.now()
+    }
+
+    private static func cancelKey(callId: String, sessionId: String) -> String { "\(callId):\(sessionId)" }
+
+    func owns(callId: String, sessionId: String) -> Bool {
+        call?.callId == callId && call?.sessionId == sessionId
+    }
+
+    func answered(callId: String, sessionId: String) -> Bool {
+        guard let call, owns(callId: callId, sessionId: sessionId), call.role == .callee, !call.started,
+              Self.current(call.eoa), Self.now() < call.deadline,
+              verification.verifyOffer(call.offer, call.eoa, Self.now()),
+              let generation = VoiceV4UnlockWaits.freshGeneration(),
+              BeamioPasscodeSession.shared.bindIncomingCall(callId: callId, eoa: call.eoa) else { return false }
+        call.started = true
+        call.generation = generation
+        admitFetchedOffer(call)
+        sendUnlock(call)
+        // The page may mount after the system answer. Keep the same generation
+        // and original deadline until the trusted page acknowledges the unlock.
+        for delay in [1.0, 3, 6, 10] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self, weak call] in
+                guard let self, let call, self.call === call else { return }
+                self.sendUnlock(call)
+            }
+        }
+        return true
+    }
+
+    private func sendUnlock(_ call: Call) {
+        guard call.role == .callee, call.started, !call.authorized, !call.unlocked,
+              Self.current(call.eoa), let identity = call.identity else { return }
+        let remaining = call.deadline - Self.now()
+        guard remaining > 0 else { return }
+        send(identity.merging(["action": "incomingCallUnlockRequest", "remainingMs": remaining,
+                               "phase": call.shown ? "input" : "load"]) { _, new in new })
+    }
+
+    func shown(_ body: [String: Any]) -> Bool {
+        guard let call, pending(call, matching: body), !call.shown else { return false }
+        call.shown = true
+        return true
+    }
+
+    /// Validate the original UI request before submitting the existing SDK
+    /// passcode command. Only the native SDK ACK can advance the unlock gate.
+    func unlock(_ command: [String: Any], send reply: @escaping ([String: Any]) -> Void) {
+        guard let id = VoiceV4EphemeralBridge.requestId(command), let generation = command["generation"] as? String
+        else { return }
+        func fail(_ error: String) {
+            if let ack = VoiceV4BridgeAck.generationFailure(reqId: id, generation: generation, code: error) {
+                reply(ack)
+            }
+        }
+        guard let call, pending(call, matching: command), !call.unlocked, call.unlockInFlight == nil,
+              let type = command["type"] as? String, type == "nativeIdentityCheck",
+              call.unlockRequests.insert(id).inserted else { fail("invalid_call"); return }
+        var sdk = command
+        sdk.removeValue(forKey: "sessionId")
+        sdk.removeValue(forKey: "generation")
+        if type == "nativeIdentityCheck" { sdk.removeValue(forKey: "callId") }
+        guard PasscodeCommandWhitelist.refusal(for: sdk) == nil else { fail("bad_request"); return }
+        call.unlockInFlight = id
+        DispatchQueue.global(qos: .userInitiated).async { [weak self, weak call] in
+            BeamioConetChatModule.handleCommand(sdk) { payload in
+                guard let event = payload["event"] as? [String: Any], event["type"] as? String == "ack",
+                      OfferV4Verifier.integer(event["reqId"]) == Int64(id) else { return }
+                DispatchQueue.main.async {
+                    guard let self, let call, self.call === call, self.pending(call, matching: command),
+                          call.unlockInFlight == id else { return }
+                    call.unlockInFlight = nil
+                    var ack = event
+                    ack["generation"] = generation
+                    if event["ok"] as? Bool == true, var result = event["result"] as? [String: Any] {
+                        if type == "nativeIdentityCheck", result["match"] as? Bool == true {
+                            result["eoa"] = call.eoa
+                            ack["result"] = result
+                            call.unlocked = true
+                        }
+                    }
+                    reply(ack)
+                }
+            }
+        }
+    }
+
+    func resume(_ body: [String: Any], reply: @escaping ([String: Any], (() -> Void)?) -> Void) {
+        guard let id = VoiceV4EphemeralBridge.requestId(body), let generation = body["generation"] as? String
+        else { return }
+        guard let call, pending(call, matching: body), call.unlocked,
+              verification.verifyOffer(call.offer, call.eoa, Self.now()),
+              Self.signerUsable(call.eoa),
+              BeamioPasscodeSession.shared.incomingCallAuthorizeAnswer(callId: call.callId) == .allow,
+              let ack = VoiceV4BridgeAck.generationPhase(reqId: id, generation: generation, phase: "answer_authorized")
+        else {
+            if let ack = VoiceV4BridgeAck.generationFailure(reqId: id, generation: generation, code: "invalid_call") {
+                reply(ack, nil)
+            }
+            return
+        }
+        call.authorized = true
+        if let expires = OfferV4Verifier.integer(call.offer["expiresAt"]) {
+            call.deadline = min(expires, Self.now() + 60_000)
+        }
+        let valid = { [weak self, weak call] in
+            guard let self, let call else { return false }
+            return self.call === call && call.generation == generation && call.authorized &&
+                Self.current(call.eoa) && Self.now() < call.deadline
+        }
+        reply(ack) { [weak self, weak call] in
+            guard let self, let call, valid() else { return }
+            let authorization = call.authorization
+            let eoa = call.eoa
+            let deadline = call.deadline
+            // PROTOCOL-B6 §5.1: the callee picks its two receive relays from the verified table before accept is built.
+            self.relayIO(eoa, call.peer).routes { [weak self, weak call] table in
+                DispatchQueue.main.async {
+                    guard let self, let call, valid(),
+                          let relays = VoiceV4RelayRule.pickAcceptRelays(table, sdk: VoiceV4RelaySDKPin.production) else {
+                        if let call, self?.call === call { self?.finish(call, cause: nil) }
+                        return
+                    }
+                    self.answerFactory.create(offer: call.offer, eoa: call.eoa, generation: generation, relays: relays,
+                        currentlyAuthorized: {
+                            authorization.isValid() && Self.current(eoa) && Self.signerUsable(eoa) && Self.now() < deadline
+                        }) { result in
+                        DispatchQueue.main.async {
+                            guard valid(), let identity = call.identity,
+                                  let digest = BeamioVoiceV4.offerSignatureSHA256(call.offer),
+                                  case .success(let accept) = result else {
+                                if self.call === call { self.finish(call, cause: nil) }
+                                return
+                            }
+                            // Relay announce §5.2: hold the accept; it leaves from the transport's own-listens callback.
+                            call.pendingAccept = identity.merging(["action": "voiceV4AcceptReady", "offerSigSha256": digest,
+                                                                   "accept": accept]) { _, new in new }
+                            guard valid(), self.openTransport(for: call, accept: accept) else {
+                                call.pendingAccept = nil
+                                if self.call === call { self.finish(call, cause: nil) }
+                                return
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Ready/announce values from accept ev/eV: upper-case keyID of each channel's relayArmor (pin 77a3b5c).
+    static func acceptRelays(_ accept: [String: Any]) -> [String: String] {
+        var out: [String: String] = [:]
+        for role in ["ev", "eV"] {
+            if let channel = accept[role] as? [String: Any],
+               let armor = channel["relayArmor"] as? String,
+               let keyID = VoiceV4RelayKeyIds.keyID(for: armor) {
+                out[role] = keyID
+            }
+        }
+        return out
+    }
+
+    private func pending(_ call: Call, matching body: [String: Any]) -> Bool {
+        call.role == .callee && call.started && !call.authorized && call.matches(body) &&
+            Self.current(call.eoa) && Self.now() < call.deadline
+    }
+
+    private func openTransport(for call: Call, accept: [String: Any]) -> Bool {
+        guard call.transport == nil, let generation = call.generation,
+              let signature = accept["sig"] as? String,
+              let session = VoiceV4RuntimeSession(role: call.role, offer: call.offer,
+                  accept: accept, eoa: call.eoa, generation: generation, nowMs: Self.now(),
+                  verification: verification) else { return false }
+        let transport = VoiceV4RelayTransport(session: session, deadlineMs: call.deadline,
+            io: relayIO(call.eoa, call.peer),
+            announced: call.role == .caller ? Self.acceptRelays(accept) : [:],
+            listenPick: call.role == .callee ? Self.acceptRelays(accept) : [:],
+            onOwnListensReady: { [weak self, weak call] in
+                guard let self, let call, self.call === call, let pending = call.pendingAccept else { return }
+                call.pendingAccept = nil
+                guard call.authorized, Self.current(call.eoa), Self.now() < call.deadline else { return }
+                self.send(pending)
+            }) { [weak self, weak call] event in
+                guard let self, let call, self.call === call else { return }
+                self.receive(event, for: call)
+            }
+        call.transport = transport
+        audioReorder?.close()
+        audioReorder = VoiceV4AudioReorderQueue { [weak self] frames in
+            guard let self else { return }
+            for frame in frames {
+                self.audio.play(frame.payload)
+                self.system.mediaReceived(0, frame.payload)
+            }
+        }
+        call.acceptSignature = signature
+        transport.start()
+        return true
+    }
+
+    func audioActive(_ active: Bool) {
+        audioActivated = active
+        if active { startAudio() } else { audio.stop() }
+    }
+
+    func mute(_ muted: Bool) { audio.setMuted(muted) }
+
+    private func startAudio() {
+        guard audioActivated, let call, call.active, Self.current(call.eoa) else { return }
+        audio.start { [weak call] payload in call?.transport?.sendMedia(payload, kind: 0) }
+    }
+
+    private func receive(_ event: VoiceV4RelayTransport.Event, for call: Call) {
+        guard Self.current(call.eoa) else { finish(call, cause: nil); return }
+        switch event {
+        case .active:
+            call.active = true
+            // Protocol 5A: the SDK admits the peer's post-connect voice_end only for a marked-active call.
+            BeamioConetChatModule.voiceV4MarkActive(callId: call.callId, sessionId: call.sessionId)
+            system.connected(call.callId, call.sessionId, call.role == .caller)
+            startAudio()
+            if let identity = call.identity {
+                send(identity.merging(["action": "voiceV4CallPhase", "phase": "active"]) { _, new in new })
+            }
+        case .media(let kind, let sequence, let payload):
+            if kind == 0 {
+                audioReorder?.accept(sequence: sequence, payload: payload)
+            } else {
+                system.mediaReceived(kind, payload)
+            }
+        case .nonAudio(let sequence):
+            audioReorder?.markNonAudio(sequence: sequence)
+        case .terminal(let cause):
+            finish(call, cause: cause)
+        case .setupFailed:
+            finish(call, cause: VoiceV4RelayRule.setupFailureCause)
+        }
+    }
+
+    func sendVideo(_ payload: Data) { sendMedia(payload, kind: 1) }
+
+    func sendMedia(_ payload: Data, kind: UInt8) {
+        guard let call, Self.current(call.eoa) else { return }
+        call.transport?.sendMedia(payload, kind: kind)
+    }
+
+    func hangup(_ body: [String: Any]) -> Bool {
+        guard let call, call.matches(body), call.active, Self.current(call.eoa) else {
+            return false
+        }
+        finish(call, cause: .localHangup)
+        return true
+    }
+
+    func cancelBeforeSetup(callId: String, sessionId: String) -> Bool {
+        guard let call, owns(callId: callId, sessionId: sessionId), !call.active else { return false }
+        finish(call, cause: .localHangup)
+        return true
+    }
+
+    func forgetAbandonedOffer(sid: String) {
+        guard let call, call.role == .caller, !call.started,
+              ["cv", "cV"].contains(where: {
+                  (call.offer[$0] as? [String: Any])?["sid"] as? String == sid
+              }) else { return }
+        finish(call, cause: .localHangup)
+    }
+
+    /// `userDeclined` is true only when the user ended the ring on the system surface or the lock screen. The bootstrap
+    /// passes false for a silent local end and for a CallKit end at the system ring time (a timeout).
+    func systemEnded(callId: String, sessionId: String, userDeclined: Bool = false,
+                     fulfill: @escaping () -> Void = {}) {
+        guard let call, owns(callId: callId, sessionId: sessionId) else {
+            fulfill()
+            return
+        }
+        // Before connecting, a user decline sends one reject ahead of the local end. Past the local deadline the
+        // end is a timeout, which sends nothing.
+        if userDeclined, call.role == .callee, !call.started, Self.now() < call.deadline {
+            VoiceV4PreconnectRejectSender.sendOnce(offer: call.offer, reason: "declined", prepared: call.preparedDeclined)
+        }
+        finish(call, cause: .localHangup, endSystem: false, fulfill: fulfill)
+    }
+
+    func hangUpFromCallScreen(callId: String, sessionId: String) -> Bool {
+        guard let call, owns(callId: callId, sessionId: sessionId) else { return false }
+        finish(call, cause: .localHangup, fulfill: {})
+        return true
+    }
+
+    func systemReset() {
+        if let call { finish(call, cause: nil, endSystem: false) }
+        pendingCancels.removeAll()
+        audioActive(false)
+    }
+
+    private func finish(_ call: Call, cause: VoiceV4RuntimeSession.Terminal?, endSystem: Bool = true,
+                        fulfill: (() -> Void)? = nil) {
+        guard self.call === call else { return }
+        BeamioConetChatModule.voiceV4MarkEnded(callId: call.callId, sessionId: call.sessionId)
+        self.call = nil
+        call.authorization.cancel()
+        deadlineTimer?.cancel()
+        deadlineTimer = nil
+        audio.stop()
+        audioReorder?.close()
+        audioReorder = nil
+        audio.setMuted(false)
+        audioActivated = false
+        system.closeSurface(call.callId)
+        if endSystem { system.end(call.callId, call.sessionId) }
+        fulfill?()
+        if call.started { system.deactivateAudio() }
+
+        BeamioNativeVoiceSignaling.markStrictEnded(callId: call.callId, sessionId: call.sessionId)
+        call.transport?.stop(notifyPeer: cause == .localHangup && call.active && Self.current(call.eoa))
+        call.clearOwnOffer?()
+        if call.role == .callee { answerFactory.reset() }
+        BeamioPasscodeSession.shared.unbindIncomingCall(callId: call.callId)
+        if let identity = call.identity, let cause {
+            if fulfill != nil, call.active {
+                // The page may send its one matching intent back. This call
+                // is already terminal, so the intent has no network effect.
+                let event = identity.merging(["type": "nativeCallHangup", "reason": cause.rawValue,
+                                              "at": Self.now()]) { _, new in new }
+                send(["action": "chatModuleEvent", "event": event])
+            }
+            send(identity.merging(["action": "voiceV4Terminal", "cause": cause.rawValue]) { _, new in new })
+        } else {
+            system.legacyEnded(call.callId, call.sessionId)
+        }
+    }
+
+    private func startDeadline(for call: Call) {
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        deadlineTimer = timer
+        timer.schedule(deadline: .now() + 1, repeating: 1)
+        timer.setEventHandler { [weak self, weak call] in
+            guard let self, let call, self.call === call else { return }
+            if !Self.current(call.eoa) || (!call.active && Self.now() >= call.deadline) {
+                self.finish(call, cause: VoiceV4RelayRule.setupFailureCause)
+            }
+        }
+        timer.resume()
+    }
+
+    private func send(_ payload: [String: Any], then: (() -> Void)? = nil) { emit?(payload, then) }
+    private static func now() -> Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
+    private static func current(_ eoa: String) -> Bool {
+        let normalized = eoa.lowercased()
+        return OfferV4Verifier.address(normalized) && BeamioNativeAccountPointer.get().lowercased() == normalized
+    }
+
+    private static func signerUsable(_ eoa: String) -> Bool {
+        let state = BeamioPasscodeSession.shared.appState(eoa: eoa)
+        return state == .noPasscode || state == .unlocked
+    }
+}

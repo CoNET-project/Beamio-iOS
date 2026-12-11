@@ -30,20 +30,10 @@ final class BeamioVoiceRoutePgp: NSObject, WKScriptMessageHandler, WKNavigationD
 	private var ready = false
 	private var failed = false
 	private var waiting: [() -> Void] = []
-	private var fallbackLogged = false
-	private var firstEncryptLogged = false
-	private var binaryFailures = 0
 	private var lastProbeAt = Date.distantPast
 	private var foregroundObserver: NSObjectProtocol?
 	/// Bumped per WebView, so a start timeout of a torn-down one is ignored.
 	private var bootGen = 0
-	/// Times the host was rebuilt (diagnostics only). Main queue.
-	private(set) var resetCount = 0
-
-	/// NSLog plus Documents/voice-qa.log (device QA has no console).
-	private func trail(_ line: String) {
-		BeamioNativeVoiceSignaling.qaTrail("voice-pgp \(line)")
-	}
 
 	private override init() {
 		super.init()
@@ -84,13 +74,8 @@ final class BeamioVoiceRoutePgp: NSObject, WKScriptMessageHandler, WKNavigationD
 					switch outcome {
 					case .success(let value):
 						if let armor = value as? String, armor.contains("BEGIN PGP MESSAGE") {
-							if !self.firstEncryptLogged {
-								self.firstEncryptLogged = true
-								self.trail("first encrypt in=\(plaintext.utf8.count) out=\(armor.utf8.count)")
-							}
 							completion(.success(armor))
 						} else {
-							self.trail("unexpected result type")
 							self.fallback(plaintext: plaintext, routeArmor: routeArmor, completion: completion)
 						}
 					case .failure(let error):
@@ -99,9 +84,6 @@ final class BeamioVoiceRoutePgp: NSObject, WKScriptMessageHandler, WKNavigationD
 							self.encrypt(plaintext: plaintext, routeArmor: routeArmor, retried: true, completion: completion)
 							return
 						}
-						self.trail(
-							"encrypt failed: \((ns.userInfo["WKJavaScriptExceptionMessage"] as? String) ?? ns.localizedDescription)"
-						)
 						self.fallback(plaintext: plaintext, routeArmor: routeArmor, completion: completion)
 					}
 				}
@@ -136,7 +118,6 @@ final class BeamioVoiceRoutePgp: NSObject, WKScriptMessageHandler, WKNavigationD
 			// `self` is the app-lifetime singleton, so a strong capture is fine.
 			let run = {
 				guard self.ready, let wv = self.webView else {
-					self.noteBinaryFailure("host not ready (failed=\(self.failed))")
 					completion(.failure(NSError(domain: "BeamioVoiceRoutePgp", code: 1)))
 					return
 				}
@@ -149,7 +130,6 @@ final class BeamioVoiceRoutePgp: NSObject, WKScriptMessageHandler, WKNavigationD
 						if let armor = value as? String, armor.contains("BEGIN PGP MESSAGE") {
 							completion(.success(armor))
 						} else {
-							self.noteBinaryFailure("unexpected result type")
 							completion(.failure(NSError(domain: "BeamioVoiceRoutePgp", code: 2)))
 						}
 					case .failure(let error):
@@ -158,9 +138,6 @@ final class BeamioVoiceRoutePgp: NSObject, WKScriptMessageHandler, WKNavigationD
 							self.encryptBinary(bytes, routeArmor: routeArmor, retried: true, completion: completion)
 							return
 						}
-						self.noteBinaryFailure(
-							"domain=\(ns.domain) code=\(ns.code) \((ns.userInfo["WKJavaScriptExceptionMessage"] as? String) ?? "")"
-						)
 						completion(.failure(NSError(domain: "BeamioVoiceRoutePgp", code: 2)))
 					}
 				}
@@ -178,10 +155,6 @@ final class BeamioVoiceRoutePgp: NSObject, WKScriptMessageHandler, WKNavigationD
 		routeArmor: String,
 		completion: @escaping (Result<String, Error>) -> Void
 	) {
-		if !fallbackLogged {
-			fallbackLogged = true
-			trail("fallback to shared OpenPGP host ready=\(ready) failed=\(failed)")
-		}
 		BeamioOpenPgpHost.shared.encrypt(plaintext: plaintext, publicKeyArmor: routeArmor, completion: completion)
 	}
 
@@ -190,7 +163,6 @@ final class BeamioVoiceRoutePgp: NSObject, WKScriptMessageHandler, WKNavigationD
 		guard !bootstrapped else { return }
 		bootstrapped = true
 		guard let (openpgpJs, scriptUrl) = Self.loadOpenPgpScript() else {
-			trail("openpgp.min.js not found")
 			finishBootstrap(ok: false)
 			return
 		}
@@ -247,7 +219,6 @@ final class BeamioVoiceRoutePgp: NSObject, WKScriptMessageHandler, WKNavigationD
 		wv.loadHTMLString(html, baseURL: scriptUrl.deletingLastPathComponent())
 		DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
 			guard let self, gen == self.bootGen, !self.ready, !self.failed else { return }
-			self.trail("start timeout")
 			self.finishBootstrap(ok: false)
 		}
 	}
@@ -267,10 +238,8 @@ final class BeamioVoiceRoutePgp: NSObject, WKScriptMessageHandler, WKNavigationD
 			// A page torn down by a reset may still report; only the current one counts.
 			guard from === self.webView, !self.ready, !self.failed else { return }
 			if action == "ready" {
-				self.trail("ready")
 				self.finishBootstrap(ok: true)
 			} else {
-				self.trail("start error \((body["message"] as? String) ?? "")")
 				self.finishBootstrap(ok: false)
 			}
 		}
@@ -313,13 +282,11 @@ final class BeamioVoiceRoutePgp: NSObject, WKScriptMessageHandler, WKNavigationD
 	/// iOS ended this WebView's content process (usually while suspended).
 	func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
 		guard webView === self.webView else { return }
-		resetHost(reason: "web content process terminated")
+		resetHost()
 	}
 
 	/// Main queue. The next call boots a fresh WebView.
-	private func resetHost(reason: String) {
-		resetCount += 1
-		trail("host reset #\(resetCount): \(reason)")
+	private func resetHost() {
 		if let wv = webView {
 			wv.navigationDelegate = nil
 			wv.configuration.userContentController.removeScriptMessageHandler(forName: "BeamioVoicePgp")
@@ -329,7 +296,6 @@ final class BeamioVoiceRoutePgp: NSObject, WKScriptMessageHandler, WKNavigationD
 		failed = false
 		bootstrapped = false
 		bootGen += 1
-		firstEncryptLogged = false
 	}
 
 	/// A call failed because the page is gone (process ended, page blank or not
@@ -337,7 +303,7 @@ final class BeamioVoiceRoutePgp: NSObject, WKScriptMessageHandler, WKNavigationD
 	/// with its own message (bad armor, bad key) keeps its result. Everything else
 	/// counts as a dead page and is rebuilt once: on a real iPhone a killed content
 	/// process answers the call at once (5–20 ms, before the terminate callback)
-	/// with "result of an unsupported type" (RC3c R14 on the SE). Our functions only
+	/// with "result of an unsupported type" (on the SE). Our functions only
 	/// return strings, so that error never comes from the script itself.
 	static func isHostGone(_ error: NSError) -> Bool {
 		let text = (error.userInfo["WKJavaScriptExceptionMessage"] as? String) ?? ""
@@ -362,8 +328,7 @@ final class BeamioVoiceRoutePgp: NSObject, WKScriptMessageHandler, WKNavigationD
 		let replaced = wv !== webView
 		guard !retried, replaced || Self.isHostGone(ns) else { return false }
 		// Error domain and code only: no content, no keys.
-		trail("\(what) failed on a dead page domain=\(ns.domain) code=\(ns.code) replaced=\(replaced ? "yes" : "no"); retrying once")
-		if !replaced { resetHost(reason: "\(what) failed: domain=\(ns.domain) code=\(ns.code)") }
+		if !replaced { resetHost() }
 		return true
 	}
 
@@ -378,7 +343,7 @@ final class BeamioVoiceRoutePgp: NSObject, WKScriptMessageHandler, WKNavigationD
 				return
 			}
 			if self.failed {
-				self.resetHost(reason: "start had failed; retry on \(reason)")
+				self.resetHost()
 				self.bootstrapIfNeeded()
 				return
 			}
@@ -391,21 +356,12 @@ final class BeamioVoiceRoutePgp: NSObject, WKScriptMessageHandler, WKNavigationD
 				case .success(let value) where (value as? String) == "function":
 					return
 				case .success:
-					self.resetHost(reason: "probe on \(reason): page blank")
-				case .failure(let error):
-					let ns = error as NSError
-					self.resetHost(reason: "probe on \(reason): domain=\(ns.domain) code=\(ns.code)")
+					self.resetHost()
+				case .failure:
+					self.resetHost()
 				}
 				self.bootstrapIfNeeded()
 			}
-		}
-	}
-
-	/// Frame encrypt failures were silent; log the first few and then every 50th.
-	private func noteBinaryFailure(_ why: String) {
-		binaryFailures += 1
-		if binaryFailures <= 3 || binaryFailures % 50 == 0 {
-			trail("encryptBinary failed #\(binaryFailures): \(why)")
 		}
 	}
 

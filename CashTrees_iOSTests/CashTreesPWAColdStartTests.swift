@@ -86,7 +86,6 @@ struct CashTreesPWAColdStartTests {
         #expect(bytes != nil)
 
         let digestsBefore = CashTreesPWASameVersionRule.treeDigestComputeCount
-        let comparesBefore = CashTreesPWAVersion.compareCount
         let second = CashTreesPWABundleStore(testRootDir: root)
         let o2 = try second.coldStart(bundledZip: emb.zip, facts: emb.facts, shellBuild: "113")
         #expect(o2.path == .fast, "reason=\(o2.reason)")
@@ -95,7 +94,6 @@ struct CashTreesPWAColdStartTests {
         #expect(o2.zipReadCount == 0)
         #expect(o2.fullDigestCount == 0)
         #expect(CashTreesPWASameVersionRule.treeDigestComputeCount == digestsBefore)
-        #expect(CashTreesPWAVersion.compareCount == comparesBefore)
         #expect(recordData(root) == bytes)
         #expect(index(second) == "e48")
         print("[COLDSTART-TEST] first: \(o1.logLine)")

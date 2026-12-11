@@ -60,35 +60,12 @@ enum BeamioDeepLink {
 
     static let customScheme = "beamio"
     static let customOpenHost = "open"
-    /// Device QA: `beamio://debug-incoming?callId=…&peerAddress=0x…&claimedTag=@rrr12`
-    /// Posts `.cashTreesIncomingVoiceCallPush` so ContentView reports system CallKit only.
-    static let debugIncomingHost = "debug-incoming"
-    /// Device QA: `beamio://debug-decline?callId=…` — unanswered CallKit End → `callRejected`.
-    static let debugDeclineHost = "debug-decline"
-    /// Device QA: `beamio://debug-answer?callId=…` — Answer ringing CallKit → verify in-call chrome.
-    static let debugAnswerHost = "debug-answer"
     /// `beamio://incall` — the shell's own wake after a CallKit Answer: activate the
     /// app and show the native call screen (never loads a web page).
     static let inCallHost = "incall"
-    /// Device QA: `beamio://debug-end-all` — tear down system CallKit zombies (dual-header chrome).
-    static let debugEndAllHost = "debug-end-all"
-    /// Device QA: `beamio://debug-remote-end?callId=…&sessionId=…` — stamp
-    /// `remoteEnded` + tear CallKit (peer Hang Up race). Used with a same-callId
-    /// `debug-incoming` within ~3s to verify soft-allow / soft-skip-stale crumbs.
-    static let debugRemoteEndHost = "debug-remote-end"
     /// v26: self-wake after busy secondary while backgrounded — activate then
     /// soft-reassert sticky CallKit A (background `reportNewIncomingCall` fails).
     static let busyChromeRescueHost = "busy-chrome-rescue"
-
-    /// `beamio://debug-*` QA links work only in Debug builds. Release ignores
-    /// them, so no other app or web page can fake or end a call.
-    static var debugLinksEnabled: Bool {
-        #if DEBUG
-        return true
-        #else
-        return false
-        #endif
-    }
 
     /// Default in-app WebView entry when custom scheme carries query-only params (remote semantics).
     static let defaultWebAppURL = URL(string: "https://beamio.ca/app/")!
@@ -199,340 +176,17 @@ enum BeamioDeepLink {
         }
     }
 
-    /// `application(_:open:)` + SwiftUI `.onOpenURL` both fire for the same
-    /// `beamio://debug-incoming` — collapse duplicates within this window.
-    private static var lastDebugIncomingCallId: String = ""
-    private static var lastDebugIncomingAt: Date = .distantPast
-    private static let debugIncomingDedupeWindow: TimeInterval = 1.5
-
-    /// Handle `beamio://debug-incoming?…` for on-device Incoming UI acceptance (no real dial).
+    /// Handle `beamio://incall` — the shell's own wake after a CallKit Answer: show the native call screen (never loads a web page).
     @discardableResult
-    static func handleDebugIncomingIfPresent(_ url: URL) -> Bool {
-        guard debugLinksEnabled else { return false }
+    static func handleInCallIfPresent(_ url: URL) -> Bool {
         guard url.scheme?.lowercased() == customScheme else { return false }
         let host = (url.host ?? "").lowercased()
-        let pathHost: String = {
-            let p = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            return p.lowercased()
-        }()
-        guard host == debugIncomingHost || (host.isEmpty && pathHost == debugIncomingHost) else {
-            return false
-        }
-        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
-        func q(_ name: String) -> String {
-            items.first(where: { $0.name == name })?.value?
-                .removingPercentEncoding?
-                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        }
-        let stamp = String(Int(Date().timeIntervalSince1970 * 1000))
-        // Unique callId by default. Reusing `debug-incoming-stable` left a system
-        // CallKit UUID with the old EOA/@tag dual header; reportNewIncomingCall then
-        // failed (CallUUIDAlreadyExists) and debug-answer answered the zombie —
-        // bottom Speaker/Mute/End piled in the corner.
-        let callId = q("callId").isEmpty ? "debug-incoming-\(stamp)" : q("callId")
-        let sessionId = q("sessionId").isEmpty ? "debug-sess-\(stamp)" : q("sessionId")
-        let peerAddress = q("peerAddress").isEmpty
-            ? "0x3ca84050541f4a2f570f717c9d52624161dfaa7f"
-            : q("peerAddress")
-        let claimedTag = q("claimedTag").isEmpty ? (q("tag").isEmpty ? "@rrr12" : q("tag")) : q("claimedTag")
-        let claimedAddress = q("claimedAddress").isEmpty ? peerAddress : q("claimedAddress")
-        let displayName = q("displayName").isEmpty ? claimedTag : q("displayName")
-        let selfProbe = q("selfProbe").lowercased()
-        let now = Date()
-        if callId == lastDebugIncomingCallId,
-           now.timeIntervalSince(lastDebugIncomingAt) < debugIncomingDedupeWindow {
-            NSLog(
-                "[BeamioDeepLink] debug-incoming DEDUPE callId=%@ age=%.2fs",
-                callId,
-                now.timeIntervalSince(lastDebugIncomingAt)
-            )
-            return true
-        }
-        lastDebugIncomingCallId = callId
-        lastDebugIncomingAt = now
-        NSLog(
-            "[BeamioDeepLink] debug-incoming callId=%@ tag=%@ peer=%@",
-            callId,
-            claimedTag,
-            peerAddress
-        )
-        let userInfo: [AnyHashable: Any] = [
-            "callId": callId,
-            "sessionId": sessionId,
-            "peerAddress": peerAddress,
-            "displayName": displayName,
-            "claimedTag": claimedTag,
-            "claimedAddress": claimedAddress,
-        ]
-        // System CallKit only (no glass overlay). Recreate provider only when
-        // idle — so zombie dual-header chrome cannot steal Answer on a fresh
-        // first ring. If already ringing/connected/sticky, skip recreate (would
-        // kill the live call and defeat the single-call busy gate QA path).
-        // Re-read sticky/busy *inside* deliver — entry snapshot can race dual openURL.
-        let deliver = {
-            let ck = BeamioVoipIncomingBootstrap.shared.callKit
-            let stickyNow = ck.hasStickyPrimaryExcluding(
-                callId: callId,
-                sessionId: sessionId
-            )
-            let busyNow = ck.isStickyOrBusyExcluding(
-                callId: callId,
-                sessionId: sessionId
-            )
-            let liveNow = ck.hasLiveCallKitCall()
-            let reportCallKit = {
-                BeamioVoipIncomingBootstrap.shared.reportFromUserInfo(userInfo) { error in
-                    if let error {
-                        NSLog(
-                            "[BeamioDeepLink] debug-incoming report error=%@",
-                            error.localizedDescription
-                        )
-                    } else {
-                        NSLog("[BeamioDeepLink] debug-incoming report OK callId=%@", callId)
-                    }
-                }
-            }
-            if busyNow || liveNow || stickyNow {
-                // v17 busy/sticky: decline-only — NEVER reportCallKit / recreate.
-                // openURL report was system-CXEnding sticky A → Home idle after-b.
-                // sendDecline(busy) + emitToWeb(callRejected) for chat leave-behind.
-                NSLog(
-                    "[BeamioDeepLink] debug-incoming busy — decline-only callId=%@ busy=%@ live=%@ sticky=%@",
-                    callId,
-                    busyNow ? "yes" : "no",
-                    liveNow ? "yes" : "no",
-                    stickyNow ? "yes" : "no"
-                )
-                BeamioVoipIncomingBootstrap.shared.rejectSecondaryWhileBusy(
-                    callId: callId,
-                    sessionId: sessionId
-                )
-            } else {
-                // v19: idle path reports directly. Do NOT recreateProvider here —
-                // recreate is sticky-blocked / races soft-reassert and made CALL A
-                // miss while CALL B landed as a fresh first ring (@rr02). Use
-                // debug-end-all for teardown; first inbound just reportNewIncomingCall.
-                reportCallKit()
-                if selfProbe == "pwa" {
-                    // In-process second call. Do not openURL call B — that
-                    // activates the scene and SpringBoard drops Incoming.
-                    ck.armDebugSelfProbePwa(primaryCallId: callId)
-                }
-                if !ck.isStickyOrBusyExcluding(callId: callId, sessionId: sessionId) {
-                    NotificationCenter.default.post(
-                        name: .cashTreesIncomingVoiceCallPush,
-                        object: nil,
-                        userInfo: userInfo
-                    )
-                }
-                // Delayed re-post for PWA only for the sole first inbound.
-                // Busy second inbound must not schedule these timers.
-                let notifyWebIfIdle = {
-                    let busy = BeamioVoipIncomingBootstrap.shared.callKit
-                        .isStickyOrBusyExcluding(callId: callId, sessionId: sessionId)
-                    guard !busy else {
-                        NSLog(
-                            "[BeamioDeepLink] debug-incoming delayed-notify SKIP busy callId=%@",
-                            callId
-                        )
-                        return
-                    }
-                    NotificationCenter.default.post(
-                        name: .cashTreesIncomingVoiceCallPush,
-                        object: nil,
-                        userInfo: userInfo
-                    )
-                }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8, execute: notifyWebIfIdle)
-                DispatchQueue.main.asyncAfter(deadline: .now() + 2.0, execute: notifyWebIfIdle)
-            }
-        }
-        BeamioDebugIncomingPending.stash(userInfo)
-        if Thread.isMainThread {
-            deliver()
-        } else {
-            DispatchQueue.main.async(execute: deliver)
-        }
-        return true
-    }
-
-    /// Handle `beamio://debug-decline?callId=…` — request CallKit End without Answer (Decline path).
-    @discardableResult
-    static func handleDebugDeclineIfPresent(_ url: URL) -> Bool {
-        guard debugLinksEnabled else { return false }
-        guard url.scheme?.lowercased() == customScheme else { return false }
-        let host = (url.host ?? "").lowercased()
-        let pathHost: String = {
-            let p = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            return p.lowercased()
-        }()
-        guard host == debugDeclineHost || (host.isEmpty && pathHost == debugDeclineHost) else {
-            return false
-        }
-        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
-        func q(_ name: String) -> String {
-            items.first(where: { $0.name == name })?.value?
-                .removingPercentEncoding?
-                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        }
-        // Prefer explicit callId; otherwise end the last reported / ringing call.
-        let callId = q("callId").isEmpty
-            ? BeamioVoipIncomingBootstrap.shared.callKit.lastReportedCallId
-            : q("callId")
-        let sessionId = q("sessionId")
-        NSLog("[BeamioDeepLink] debug-decline callId=%@ sessionId=%@", callId, sessionId)
-        let run = {
-            BeamioVoipIncomingBootstrap.shared.callKit.end(callId: callId, sessionId: sessionId)
-        }
-        if Thread.isMainThread {
-            run()
-        } else {
-            DispatchQueue.main.async(execute: run)
-        }
-        return true
-    }
-
-    /// Handle `beamio://debug-answer?callId=…` — Answer ringing CallKit for in-call layout QA.
-    @discardableResult
-    static func handleDebugAnswerIfPresent(_ url: URL) -> Bool {
-        guard debugLinksEnabled else { return false }
-        guard url.scheme?.lowercased() == customScheme else { return false }
-        let host = (url.host ?? "").lowercased()
-        let pathHost: String = {
-            let p = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            return p.lowercased()
-        }()
-        guard host == debugAnswerHost || (host.isEmpty && pathHost == debugAnswerHost) else {
-            return false
-        }
-        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
-        func q(_ name: String) -> String {
-            items.first(where: { $0.name == name })?.value?
-                .removingPercentEncoding?
-                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        }
-        // Empty callId → answer lastReported / any ringing inbound (never a
-        // stale deterministic UUID from a previous dual-handle report).
-        let callId = q("callId").isEmpty
-            ? BeamioVoipIncomingBootstrap.shared.callKit.lastReportedCallId
-            : q("callId")
-        let sessionId = q("sessionId")
-        // stay=1|true|yes → Answer without private suspend (Accept-stay QA).
-        let stayRaw = q("stay").lowercased()
-        let stay = stayRaw == "1" || stayRaw == "true" || stayRaw == "yes"
-        NSLog(
-            "[BeamioDeepLink] debug-answer callId=%@ sessionId=%@ stay=%@",
-            callId,
-            sessionId,
-            stay ? "1" : "0"
-        )
-        let run = {
-            BeamioVoipIncomingBootstrap.shared.callKit.answer(
-                callId: callId,
-                sessionId: sessionId,
-                stay: stay
-            )
-        }
-        if Thread.isMainThread {
-            run()
-        } else {
-            DispatchQueue.main.async(execute: run)
-        }
-        return true
-    }
-
-    /// Handle `beamio://debug-incall?action=mute|speaker|minimize|show|end|facetime|video` —
-    /// press the shell call screen controls on a device with no touch automation.
-    /// `facetime` / `video` toggles **local** FaceTime uplink only (peer must press separately).
-    @discardableResult
-    static func handleDebugInCallIfPresent(_ url: URL) -> Bool {
-        guard url.scheme?.lowercased() == customScheme else { return false }
-        let host = (url.host ?? "").lowercased()
-        // `incall` is the shell's own wake after Answer and must work in Release.
-        let isDebugInCall = debugLinksEnabled && host == "debug-incall"
-        guard isDebugInCall || host == inCallHost else { return false }
-        let action = host == inCallHost
-            ? "show"
-            : (URLComponents(url: url, resolvingAgainstBaseURL: false)?
-                .queryItems?.first(where: { $0.name == "action" })?.value?.lowercased() ?? "")
-        NSLog("[BeamioDeepLink] debug-incall action=%@", action)
+        guard host == inCallHost else { return false }
+        NSLog("[BeamioDeepLink] incall action=%@", "show")
         DispatchQueue.main.async {
             let model = BeamioInCallScreenModel.shared
-            switch action {
-            case "mute": model.toggleMute()
-            case "speaker": model.toggleSpeaker()
-            case "minimize": model.minimize()
-            case "show":
-                BeamioQALog.write("incall link live=\(model.live ? 1 : 0) appState=\(UIApplication.shared.applicationState.rawValue)")
-                model.ensureSurfaceVisible(source: "deepLink-incall")
-            case "end": model.hangUp()
-            case "facetime", "video", "video-on", "video-toggle":
-                BeamioVoipIncomingBootstrap.shared.callKit.writeBusyQaBreadcrumb(
-                    "faceTime deep-link live=\(model.live ? "1" : "0") callId=\(model.callId)"
-                )
-                model.toggleFaceTime()
-            default: break
-            }
+            model.ensureSurfaceVisible(source: "deepLink-incall")
         }
-        return true
-    }
-
-    /// Handle `beamio://debug-end-all` — end every CallKit call still held by the system.
-    @discardableResult
-    static func handleDebugEndAllIfPresent(_ url: URL) -> Bool {
-        guard debugLinksEnabled else { return false }
-        guard url.scheme?.lowercased() == customScheme else { return false }
-        let host = (url.host ?? "").lowercased()
-        let pathHost: String = {
-            let p = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            return p.lowercased()
-        }()
-        guard host == debugEndAllHost || (host.isEmpty && pathHost == debugEndAllHost) else {
-            return false
-        }
-        NSLog("[BeamioDeepLink] debug-end-all")
-        let run = {
-            BeamioVoipIncomingBootstrap.shared.callKit.endAllCallsForDebug()
-        }
-        if Thread.isMainThread {
-            run()
-        } else {
-            DispatchQueue.main.async(execute: run)
-        }
-        return true
-    }
-
-    /// Handle `beamio://debug-remote-end?callId=…&sessionId=…` — peer Hang Up race stamp.
-    @discardableResult
-    static func handleDebugRemoteEndIfPresent(_ url: URL) -> Bool {
-        guard debugLinksEnabled else { return false }
-        guard url.scheme?.lowercased() == customScheme else { return false }
-        let host = (url.host ?? "").lowercased()
-        let pathHost: String = {
-            let p = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            return p.lowercased()
-        }()
-        guard host == debugRemoteEndHost || (host.isEmpty && pathHost == debugRemoteEndHost) else {
-            return false
-        }
-        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
-        func q(_ name: String) -> String {
-            items.first(where: { $0.name == name })?.value?
-                .removingPercentEncoding?
-                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        }
-        let callKit = BeamioVoipIncomingBootstrap.shared.callKit
-        let callId = q("callId").isEmpty ? callKit.lastReportedCallId : q("callId")
-        let sessionId = q("sessionId")
-        NSLog(
-            "[BeamioDeepLink] debug-remote-end callId=%@ sessionId=%@",
-            callId,
-            sessionId
-        )
-        BeamioVoipIncomingBootstrap.shared.callKit.writeBusyQaBreadcrumb(
-            "debug-remote-end:\(callId):sid=\(sessionId)"
-        )
-        // v72 (1): a deep link end drives no call state (no signature on the link).
         return true
     }
 
@@ -686,26 +340,6 @@ enum BeamioDeepLink {
     }
 }
 
-/// Stash for ContentView to drain CallKit if notification was posted before observer attach.
-enum BeamioDebugIncomingPending {
-    private static let lock = NSLock()
-    private static var stored: [AnyHashable: Any]?
-
-    static func stash(_ userInfo: [AnyHashable: Any]) {
-        lock.lock()
-        stored = userInfo
-        lock.unlock()
-    }
-
-    static func take() -> [AnyHashable: Any]? {
-        lock.lock()
-        defer { lock.unlock() }
-        let value = stored
-        stored = nil
-        return value
-    }
-}
-
 /// Queues deep-link targets until the WKWebView can load them.
 ///
 /// `pendingWebURL` is **not** `@Published`: clearing it during `UIViewRepresentable`
@@ -722,12 +356,7 @@ final class CashTreesDeepLinkStore: ObservableObject {
     }
 
     func handleIncomingURL(_ url: URL) {
-        if BeamioDeepLink.handleDebugIncomingIfPresent(url) { return }
-        if BeamioDeepLink.handleDebugDeclineIfPresent(url) { return }
-        if BeamioDeepLink.handleDebugAnswerIfPresent(url) { return }
-        if BeamioDeepLink.handleDebugInCallIfPresent(url) { return }
-        if BeamioDeepLink.handleDebugEndAllIfPresent(url) { return }
-        if BeamioDeepLink.handleDebugRemoteEndIfPresent(url) { return }
+        if BeamioDeepLink.handleInCallIfPresent(url) { return }
         if BeamioDeepLink.handleBusyChromeRescueIfPresent(url) { return }
         guard let resolved = BeamioDeepLink.resolveWebAppURL(from: url) else {
             NSLog("[BeamioDeepLink] handleIncomingURL unresolved %@", url.absoluteString)

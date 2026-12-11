@@ -120,7 +120,33 @@ struct AccountCreatePageFlowTests {
 
     @Test func theInjectedBridgeDeclaresTheCreateCapabilityAndActions() {
         let script = CashTreesWebCoordinator.bridgeInjectionScript(nfcStatus: "no_bridge", embeddedVer: "0.0.0", pendingVer: "")
-        #expect(script.contains("'account.page-create.v1':true") && script.contains("'recovery.page-input.v1':true"))
+        #expect(script.contains("'account.page-create.v1':true") && !script.contains("recovery.page-input.v1"))
         #expect(script.contains("accountCreateRegister:function") && script.contains("secureScreen:function"))
+        #expect(!script.contains("nativeRecoverySubmit") && !script.contains("nativeRecoveryCancel"), "the page recovery actions are gone")
+    }
+
+    @Test func trustedSourceRequiresMainFrame() {
+        #expect(CashTreesAccountCreateBridge.isTrustedSource(isMainFrame: true, scheme: "cashtrees-local", host: "localhost", port: 0, bundleTrusted: true))
+        #expect(!CashTreesAccountCreateBridge.isTrustedSource(isMainFrame: false, scheme: "cashtrees-local", host: "localhost", port: 0, bundleTrusted: true))
+    }
+
+    @Test func trustedSourceRequiresLocalScheme() {
+        #expect(CashTreesAccountCreateBridge.isTrustedSource(isMainFrame: true, scheme: "cashtrees-local", host: "localhost", port: 0, bundleTrusted: true))
+        #expect(!CashTreesAccountCreateBridge.isTrustedSource(isMainFrame: true, scheme: "https", host: "localhost", port: 0, bundleTrusted: true))
+    }
+
+    @Test func trustedSourceRequiresLocalHost() {
+        #expect(CashTreesAccountCreateBridge.isTrustedSource(isMainFrame: true, scheme: "cashtrees-local", host: "localhost", port: 0, bundleTrusted: true))
+        #expect(!CashTreesAccountCreateBridge.isTrustedSource(isMainFrame: true, scheme: "cashtrees-local", host: "example.com", port: 0, bundleTrusted: true))
+    }
+
+    @Test func trustedSourceRequiresNoPort() {
+        #expect(CashTreesAccountCreateBridge.isTrustedSource(isMainFrame: true, scheme: "cashtrees-local", host: "localhost", port: 0, bundleTrusted: true))
+        #expect(!CashTreesAccountCreateBridge.isTrustedSource(isMainFrame: true, scheme: "cashtrees-local", host: "localhost", port: 8080, bundleTrusted: true))
+    }
+
+    @Test func trustedSourceRequiresTrustedBundle() {
+        #expect(CashTreesAccountCreateBridge.isTrustedSource(isMainFrame: true, scheme: "cashtrees-local", host: "localhost", port: 0, bundleTrusted: true))
+        #expect(!CashTreesAccountCreateBridge.isTrustedSource(isMainFrame: true, scheme: "cashtrees-local", host: "localhost", port: 0, bundleTrusted: false))
     }
 }

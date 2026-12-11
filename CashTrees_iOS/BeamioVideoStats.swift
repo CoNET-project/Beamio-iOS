@@ -1,7 +1,7 @@
 import Foundation
 
 /// Call media counters, logged every 2 s as one `[VideoStats]` line while
-/// video is active (QA: before/after comparisons). Thread-safe.
+/// video is active (before/after comparisons). Thread-safe.
 final class BeamioVideoStats {
 	struct Window {
 		// Sender

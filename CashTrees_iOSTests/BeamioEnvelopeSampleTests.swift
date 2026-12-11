@@ -28,53 +28,6 @@ struct BeamioEnvelopeSampleTests {
 		}
 	}
 
-	@Test func acceptsThePlainEnvelopeFromTheSample() async {
-		guard await TestSupportSdkState.requireVerificationHost() else { return }
-		// No network: the tag lookup is stubbed (BEAMIO_TEST_HOOKS). The assertions are the sample's own facts.
-		BeamioTagAddressLookup.testOverride = { _ in nil }
-		defer { BeamioTagAddressLookup.testOverride = nil }
-		let resolved = await Self.resolve(Self.line(), from: Self.envelopeFrom)
-		if resolved == nil { await TestSupportSdkState.recordHostFailure("acceptsThePlainEnvelopeFromTheSample") }
-		#expect(resolved != nil)
-		#expect(resolved?.callerEoa.lowercased() == Self.envelopeFrom.lowercased())
-		#expect(resolved?.callId == "vt-env2-call-0001")
-	}
-
-	@Test func acceptsTheSampleInsideItsSignedWindow() async {
-		guard await TestSupportSdkState.requireVerificationHost() else { return }
-		// createdAt 1795221809258 < pinned clock < expiresAt 1795222709258: the sample's own facts, no system clock.
-		BeamioTagAddressLookup.testOverride = { _ in nil }
-		BeamioVoiceOfferIdentity.nowMsForTests = 1_795_222_000_000
-		defer { BeamioTagAddressLookup.testOverride = nil; BeamioVoiceOfferIdentity.nowMsForTests = nil }
-		let resolved = await Self.resolve(Self.line(), from: Self.envelopeFrom)
-		if resolved == nil { await TestSupportSdkState.recordHostFailure("acceptsTheSampleInsideItsSignedWindow") }
-		#expect(resolved != nil)
-	}
-
-	@Test func expiredOfferIsNotRungEndToEndTheRingGate() async {
-		guard await TestSupportSdkState.requireVerificationHost() else { return }
-		// Inbound path: resolve, then the ring gate of BeamioNativeVoiceSignaling. Past expiresAt the offer is not rung or reported.
-		BeamioTagAddressLookup.testOverride = { _ in nil }
-		defer { BeamioTagAddressLookup.testOverride = nil; BeamioVoiceOfferIdentity.nowMsForTests = nil }
-		BeamioVoiceOfferIdentity.nowMsForTests = 1_795_222_709_259
-		#expect(BeamioNativeVoiceSignaling.offerRingWindowOver(line: Self.line()) == true)
-		// Inside the ring window (createdAt 1795221809258 + 10 s) and before expiresAt: rung.
-		BeamioVoiceOfferIdentity.nowMsForTests = 1_795_221_819_258
-		#expect(BeamioNativeVoiceSignaling.offerRingWindowOver(line: Self.line()) == false)
-	}
-
-	@Test func refusesTheSampleAfterItsSignedExpiry() async {
-		guard await TestSupportSdkState.requireVerificationHost() else { return }
-		// The signature resolves; the late-offer rule (withinSignedExpiry) refuses it once the clock passes expiresAt (fail closed).
-		BeamioTagAddressLookup.testOverride = { _ in nil }
-		defer { BeamioTagAddressLookup.testOverride = nil }
-		let resolved = await Self.resolve(Self.line(), from: Self.envelopeFrom)
-		if resolved == nil { await TestSupportSdkState.recordHostFailure("refusesTheSampleAfterItsSignedExpiry") }
-		guard let offer = resolved else { Issue.record("sample did not resolve"); return }
-		#expect(BeamioVoiceOfferIdentity.withinSignedExpiry(offer, nowMs: 1_795_222_709_259) == false)
-		#expect(BeamioVoiceOfferIdentity.withinSignedExpiry(offer, nowMs: 1_795_222_000_000) == true)
-	}
-
 	@Test func refusesAValidSignatureOfAnotherText() async {
 		guard await TestSupportSdkState.requireVerificationHost() else { return }
 		// The same real signature over a changed text recovers another address: it must not equal envelopeFrom.
@@ -87,6 +40,26 @@ struct BeamioEnvelopeSampleTests {
 		guard await TestSupportSdkState.requireVerificationHost() else { return }
 		let resolved = await Self.resolve(Self.line(), from: "0x1111111111111111111111111111111111111111")
 		#expect(resolved == nil)
+	}
+
+	@Test func refusesTheProto3SampleBeforeItRings() async {
+		guard await TestSupportSdkState.requireVerificationHost() else { return }
+		// The sample is a proto 3 offer. It is refused in the parse, so it resolves to nothing and nothing is cached.
+		let resolved = await Self.resolve(Self.line(), from: Self.envelopeFrom)
+		#expect(resolved == nil)
+		#expect(BeamioNativeVoiceSignaling.cachedOffer(callId: "vt-env2-call-0001", sessionId: "vt-env2-session-0001") == nil)
+	}
+
+	@Test func checksTheSampleSignedExpiry() async {
+		guard await TestSupportSdkState.requireVerificationHost() else { return }
+		// The sample no longer resolves, so its signed expiry is checked on an offer built with the same expiresAt.
+		// Product withinSignedExpiry(nowMs:): no clock seam — pass explicit nowMs.
+		let offer = BeamioVoiceOfferIdentity.Resolved(callerEoa: Self.envelopeFrom, beamioTag: "", shortAddress: "",
+		                                              callId: "vt-env2-call-0001", sessionId: "vt-env2-session-0001",
+		                                              to: "0x000000000000000000000000000000000000dEaD", proto: 4,
+		                                              callerPgpArmored: "", callerRouteArmored: "", signedExpiresAtMs: 1_795_222_709_258)
+		#expect(BeamioVoiceOfferIdentity.withinSignedExpiry(offer, nowMs: 1_795_222_709_259) == false)
+		#expect(BeamioVoiceOfferIdentity.withinSignedExpiry(offer, nowMs: 1_795_222_000_000) == true)
 	}
 }
 }

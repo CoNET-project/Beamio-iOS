@@ -438,7 +438,7 @@ struct CashTreesPWASignedOtaSpecTests {
         #expect(s3.activeResolvedIdentity(embeddedVersion: emb.ver, embeddedTree: emb.tree, digest: digest)?.origin == "ota")
     }
 
-    // MARK: Decision table hash (R5)
+    // MARK: Decision table hash
 
     /// Any change to the selection table changes this hash. When it fails, bump CashTreesPWAColdStartRecord.ruleVersion
     /// together with the new expected value.

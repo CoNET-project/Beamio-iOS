@@ -90,7 +90,7 @@ nonisolated final class CashTreesPWABundleStore {
             shellBuild: build
         )
         // lastColdStart carries the elapsed time (set when coldStart returns).
-        CashTreesWebConsoleRelay.logNative("[PWA] \(lastColdStart.logLine)")
+        CashTreesAppLog.appLog("[PWA] \(lastColdStart.logLine)")
     }
 
     /// Build-time identity of the embedded ZIP (BeamioPWABuild.json, written by scripts/pwa-embed-digest.sh).
@@ -129,12 +129,23 @@ nonisolated final class CashTreesPWABundleStore {
         sessionFacts = facts
         let started = Date()
         var outcome = CashTreesPWAColdStartOutcome()
+        CashTreesPWAVersion.beginMeteredSession()
+        var meterClosed = false
+        func closeMeter() -> Int {
+            guard !meterClosed else { return outcome.versionCompareCount }
+            meterClosed = true
+            return CashTreesPWAVersion.endMeteredSession()
+        }
         func finish() -> CashTreesPWAColdStartOutcome {
+            outcome.versionCompareCount = closeMeter()
             outcome.elapsedMs = Date().timeIntervalSince(started) * 1000
             lastColdStart = outcome
             return outcome
         }
-        defer { if lastColdStart != outcome { _ = finish() } }
+        defer {
+            _ = closeMeter()
+            if lastColdStart != outcome { _ = finish() }
+        }
         try fileManager.createDirectory(at: rootDir, withIntermediateDirectories: true)
         Self.excludeFromBackup(rootDir)
         let record = CashTreesPWAColdStartRecordIO.read(root: rootDir)
@@ -219,8 +230,6 @@ nonisolated final class CashTreesPWABundleStore {
         shellBuild: String,
         outcome: inout CashTreesPWAColdStartOutcome
     ) throws {
-        let comparesBefore = CashTreesPWAVersion.compareCount
-        defer { outcome.versionCompareCount = CashTreesPWAVersion.compareCount - comparesBefore }
         recoverInterruptedSwap()
         // A stale unpack target from an interrupted start is never reused; partial staging of other processes is dropped.
         try? fileManager.removeItem(at: rootDir.appendingPathComponent("bundled", isDirectory: true))

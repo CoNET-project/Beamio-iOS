@@ -62,7 +62,7 @@ struct BusyRejectQueueTests {
 		#expect(q.waiting.isEmpty)
 	}
 
-	/// RC3b b1: the chat offer sent the reject, then the VoIP push for the same
+	/// The chat offer sent the reject, then the VoIP push for the same
 	/// call came in with no cached offer; it must not queue a second reject.
 	@Test func theSameCallGetsOneRejectOnly() {
 		var q = Queue()

@@ -238,16 +238,8 @@ enum BeamioTagAddressLookup {
 	/// The session used only by this lookup. Other requests keep their own sessions; the global behaviour is unchanged.
 	static let session: URLSession = URLSession(configuration: .ephemeral, delegate: SearchUsersRedirectGuard(), delegateQueue: nil)
 
-	#if BEAMIO_TEST_HOOKS
-	/// Test-only stand-in for the network tag lookup (BEAMIO_TEST_HOOKS builds only; absent from release).
-	nonisolated(unsafe) static var testOverride: ((String) -> String?)?
-	#endif
-
 	/// Exact-address `search-users` → `@tag`. Failure returns nil (keep prior UI).
 	static func fetchExactTag(for address: String, session: URLSession = session, completion: @escaping (String?) -> Void) {
-		#if BEAMIO_TEST_HOOKS
-		if let testOverride { completion(testOverride(address)); return }
-		#endif
 		let trimmed = address.trimmingCharacters(in: .whitespacesAndNewlines)
 		guard trimmed.range(of: #"^0x[0-9a-fA-F]{40}$"#, options: .regularExpression) != nil else {
 			completion(nil)

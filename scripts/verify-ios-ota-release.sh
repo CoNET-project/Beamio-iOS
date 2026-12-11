@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Release / App Store check for the signed OTA code. A formal package must not carry:
 #  - the QA-only OTA override (manifest URL / test key Info.plist keys, their symbol names, the loopback address,
-#    the QA capability injection), which is compiled only with BEAMIO_QA_OTA;
+#    the QA capability injection), which the formal build must never contain (the BEAMIO_QA_OTA switch was removed);
 #  - any test key id in the compiled key table (strings in the Mach-O files).
 # Optional: --keys <ota-public-keys.json> checks that every compiled production key id is listed there.
 # Usage: verify-ios-ota-release.sh <path/to/App.app> [--forbid-key <16 hex>]... [--keys <json>]

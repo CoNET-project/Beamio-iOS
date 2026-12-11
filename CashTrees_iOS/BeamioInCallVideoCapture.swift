@@ -22,6 +22,7 @@ final class BeamioInCallVideoCapture: NSObject {
 	private var encodeMaxMs = 0.0
 	private var running = false
 	private var configuring = false
+	private var request = UUID()
 
 	/// JPEG frames for uplink (~5 fps, ~320px wide). Main/session queue may call.
 	var onJpegFrame: ((Data, Int, Int) -> Void)?
@@ -38,18 +39,13 @@ final class BeamioInCallVideoCapture: NSObject {
 			kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
 		]
 		output.setSampleBufferDelegate(self, queue: sessionQueue)
-		// Device QA has no console: record why the camera stops delivering frames.
+		// Record why the camera stops delivering frames.
 		let nc = NotificationCenter.default
 		nc.addObserver(forName: AVCaptureSession.wasInterruptedNotification, object: session, queue: nil) { note in
-			let reason = (note.userInfo?[AVCaptureSessionInterruptionReasonKey] as? Int) ?? -1
-			BeamioNativeVoiceSignaling.qaTrail("video capture interrupted reason=\(reason)")
 		}
 		nc.addObserver(forName: AVCaptureSession.interruptionEndedNotification, object: session, queue: nil) { _ in
-			BeamioNativeVoiceSignaling.qaTrail("video capture interruption ended")
 		}
 		nc.addObserver(forName: AVCaptureSession.runtimeErrorNotification, object: session, queue: nil) { note in
-			let err = note.userInfo?[AVCaptureSessionErrorKey] as? NSError
-			BeamioNativeVoiceSignaling.qaTrail("video capture runtime error \(err?.code ?? 0)")
 		}
 	}
 
@@ -82,16 +78,22 @@ final class BeamioInCallVideoCapture: NSObject {
 	/// Request camera permission then start. English error on deny.
 	/// Permission UI must be requested from the main queue.
 	func start(completion: @escaping (Result<Void, Error>) -> Void) {
+		let current = UUID()
+		request = current
 		let finish: (Result<Void, Error>) -> Void = { result in
-			DispatchQueue.main.async { completion(result) }
+			DispatchQueue.main.async { [weak self] in
+				guard self?.request == current else { return }
+				completion(result)
+			}
 		}
 		let beginAuthorized: () -> Void = { [weak self] in
-			guard let self else { return }
+			guard let self, self.request == current else { return }
 			self.sessionQueue.async {
 				self.startAuthorized(completion: finish)
 			}
 		}
 		DispatchQueue.main.async {
+			guard self.request == current else { return }
 			if self.running {
 				finish(.success(()))
 				return
@@ -101,10 +103,12 @@ final class BeamioInCallVideoCapture: NSObject {
 				beginAuthorized()
 			case .notDetermined:
 				AVCaptureDevice.requestAccess(for: .video) { granted in
-					if granted {
-						beginAuthorized()
-					} else {
-						finish(.failure(CaptureError.permissionDenied))
+					DispatchQueue.main.async {
+						if granted {
+							beginAuthorized()
+						} else {
+							finish(.failure(CaptureError.permissionDenied))
+						}
 					}
 				}
 			case .denied, .restricted:
@@ -115,8 +119,9 @@ final class BeamioInCallVideoCapture: NSObject {
 		}
 	}
 
-	func stop() {
-		sessionQueue.async { [weak self] in
+	func stop(waitUntilStopped: Bool = false) {
+		request = UUID()
+		let stopSession = { [weak self] in
 			guard let self else { return }
 			guard self.running || self.session.isRunning else { return }
 			self.running = false
@@ -124,6 +129,11 @@ final class BeamioInCallVideoCapture: NSObject {
 				self.session.stopRunning()
 			}
 			NSLog("[BeamioInCallVideo] stop")
+		}
+		if waitUntilStopped {
+			sessionQueue.sync(execute: stopSession)
+		} else {
+			sessionQueue.async(execute: stopSession)
 		}
 	}
 

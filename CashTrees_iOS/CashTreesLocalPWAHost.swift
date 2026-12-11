@@ -103,7 +103,7 @@ final class CashTreesLocalPWAHost: ObservableObject {
             // Allow a retry (startIfNeeded refuses while startTask is set).
             startTask = nil
             print("❌ CashTreesLocalPWAHost boot failed: \(error.localizedDescription)")
-            CashTreesWebConsoleRelay.logNative("[PWA] coldstart failed: \(error.localizedDescription)")
+            CashTreesAppLog.appLog("[PWA] coldstart failed: \(error.localizedDescription)")
         }
     }
 
@@ -119,7 +119,7 @@ final class CashTreesLocalPWAHost: ObservableObject {
             let matched = result.trusted
             let line = "[PWA] trust warm-up match=\(matched ? 1 : 0) digests=\(store.trustDigestComputations) ms=\(ms)"
             await MainActor.run {
-                CashTreesWebConsoleRelay.logNative(line)
+                CashTreesAppLog.appLog(line)
                 if !matched { CashTreesLocalPWAHost.shared.contentCheckFailed() }
             }
         }

@@ -3,7 +3,7 @@ import Foundation
 
 /// Resolve CallKit / Incoming identity for a killed-app VoIP wake:
 /// opaque push → `voice_offer_fetch` encrypted to mailbox route PGP →
-/// `POST http://{entryIp}/post` (shell picks an IP ≠ mailbox B) → decrypt with
+/// Validated SI HTTPS entry (distinct from mailbox B) → decrypt with
 /// Keychain user PGP → EIP-191 `callerSignature` → exact-address BeamioTag.
 /// Observable decrypt-failure states of the incoming call (SPEC-incoming-call-decrypt-failure-states-r2-2026-11-20, PWA is the UI basis).
 /// The native triggers are provisional until the iOS SDK confirms them (spec section five).
@@ -67,6 +67,8 @@ enum BeamioVoiceOfferIdentity {
 		var callerRouteArmored: String = ""
 		/// Signed `expiresAt` of the offer in epoch ms (0 = absent). A late offer past it is refused.
 		var signedExpiresAtMs: Double = 0
+		/// Whether the verified offer was already past its ring window when it was verified. Set only after verification.
+		var ringWindowOver: Bool = false
 
 		/// Enough to answer or decline: a v3 offer with the caller's keys.
 		var answerable: Bool {
@@ -107,6 +109,10 @@ enum BeamioVoiceOfferIdentity {
 		callId: String,
 		sessionId: String,
 		failure: ((BeamioDecryptFailureState, String) -> Void)? = nil,
+		receiveV4: @escaping (String, String, String, String, String) -> Void = { line, armor, callId, sessionId, decryptEoa in
+			VoiceV4HostCall.shared.receiveFetchedOffer(line: line, armor: armor, callId: callId, sessionId: sessionId,
+				decryptEoa: decryptEoa)
+		},
 		completion: @escaping (Resolved?) -> Void
 	) {
 		// A callId or sessionId that does not fit the format is an input error, not a decrypt state. It is refused here, logged
@@ -159,7 +165,16 @@ enum BeamioVoiceOfferIdentity {
 				failure?(mapped.state, mapped.reason.rawValue)
 				completion(nil)
 			case .success(let plain):
-				parseAndVerify(plaintext: String(decoding: plain, as: UTF8.self), callId: callId, sessionId: sessionId, completion: completion)
+				let plaintext = normalizedEnvelopeText(plain)
+				if let envelope = parseEnvelope(plaintext),
+				   let offer = extractVoiceOffer(from: envelope.text), protoOf(offer) == 4 {
+					DispatchQueue.main.async {
+						receiveV4(plaintext, armor, callId, sessionId, secrets.eoa)
+						completion(nil)
+					}
+					return
+				}
+				parseAndVerify(plaintext: plaintext, callId: callId, sessionId: sessionId, completion: completion)
 			}
 		}
 	}
@@ -171,6 +186,7 @@ enum BeamioVoiceOfferIdentity {
 	static func resolveFromInboundChatLine(
 		line: String,
 		from: String,
+		declineEffects: BeamioNativeVoiceSignaling.DeclineEffects = .production,
 		completion: @escaping (Resolved?) -> Void
 	) {
 		// v49 §55: only the chat envelope (text, signMessage, from) is accepted. A bare voice_call_offer JSON is refused:
@@ -205,6 +221,7 @@ enum BeamioVoiceOfferIdentity {
 					callId: "",
 					sessionId: "",
 					expectedCallerEoa: signer,
+					declineEffects: declineEffects,
 					completion: completion
 				)
 			}
@@ -224,12 +241,17 @@ enum BeamioVoiceOfferIdentity {
 		return OfferEnvelope(text: text, signMessage: signMessage, from: from)
 	}
 
-	// MARK: - Fetch
+	/// SI stores the original user armor. The r8 chat envelope inside is
+	/// UTF-8 JSON encoded as canonical Base64 before encryption.
+	static func normalizedEnvelopeText(_ plain: Data) -> String {
+		let text = String(decoding: plain, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+		guard let bytes = Data(base64Encoded: text), bytes.base64EncodedString() == text,
+		      let json = String(data: bytes, encoding: .utf8), parseEnvelope(json) != nil
+		else { return text }
+		return json
+	}
 
-#if BEAMIO_TEST_HOOKS
-	/// Test-only: answers the ciphertext retrieval instead of the network (a nil armor is a failed retrieval). Nil restores the real one.
-	static var fetchOfferArmorOverrideForTests: ((@escaping (String?) -> Void) -> Void)?
-#endif
+	// MARK: - Fetch
 
 	private static func fetchOfferArmor(
 		callId: String,
@@ -237,12 +259,17 @@ enum BeamioVoiceOfferIdentity {
 		secrets: BeamioChatPgpKeychain.Secrets,
 		completion: @escaping (String?) -> Void
 	) {
-#if BEAMIO_TEST_HOOKS
-		if let answer = fetchOfferArmorOverrideForTests {
-			answer(completion)
-			return
+		var exclude: Set<String> = []
+		if let ip = BeamioSiCipherPost.normalizeIp(secrets.mailboxIp) { exclude.insert(ip) }
+		func normalizedArmor(_ armor: String) -> String {
+			armor.replacingOccurrences(of: "\r", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
 		}
-#endif
+		let roster = Self.roster(from: secrets)
+		let nodes = roster.filter {
+			BeamioConetOrigin.relayURL(routeID: $0.domain) != nil &&
+				$0.armoredPublicKey.contains("BEGIN PGP PUBLIC KEY") &&
+				normalizedArmor($0.armoredPublicKey) != normalizedArmor(secrets.routePublicKeyArmor)
+		}
 		let command: [String: Any] = [
 			"command": "voice_offer_fetch",
 			"callId": callId,
@@ -264,29 +291,31 @@ enum BeamioVoiceOfferIdentity {
 				completion(nil)
 			case .success(let armor):
 				DispatchQueue.global(qos: .utility).async {
-					var exclude: Set<String> = []
-					if let ip = BeamioSiCipherPost.normalizeIp(secrets.mailboxIp) {
-						exclude.insert(ip)
+					let fetch: (String) -> String? = { body in
+						extractOfferArmor(body, callId: callId, sessionId: sessionId,
+							nowMs: Int64(Date().timeIntervalSince1970 * 1000))
 					}
-					// Keep wall-clock under CallKit identity bg-task (~18s):
-					// 3 entries × 5s timeout. Default 4×12s was cancelled mid-POST
-					// (status=0) when chrome suspended at 3.5s → banner stayed "Beamio".
-					let result = BeamioSiCipherPost.post(
-						armor: armor,
-						nodes: Self.roster(from: secrets),
-						excludeIps: exclude,
-						maxAttempts: 3,
-						timeout: 5
-					)
-					if !result.ok {
-						NSLog(
-							"[BeamioVoiceOffer] SiPost failed status=%d err=%@",
-							result.status,
-							result.error.isEmpty ? "-" : result.error
-						)
+					// Older rosters may have IPs without entry public keys. Preserve their
+					// legacy fetch path for the pre-V4 call identifier shape.
+					if !OfferV4Verifier.hex32(callId) || !OfferV4Verifier.hex32(sessionId) {
+						let result = BeamioSiCipherPost.post(armor: armor, nodes: roster,
+							excludeIps: exclude, maxAttempts: 3, timeout: 5)
+						let offer = result.ok && result.status == 200 ? fetch(result.body) : nil
+						DispatchQueue.main.async { completion(offer) }
+						return
 					}
-					let offer = Self.extractOfferArmor(result.body)
-					DispatchQueue.main.async { completion(offer) }
+					guard let entry = BeamioSiCipherPost.getRandomNode(nodes: nodes, excludeIps: exclude, probeTimeout: 0.5) else {
+						DispatchQueue.main.async { completion(nil) }
+						return
+					}
+					BeamioOpenPgpHost.shared.wrapArmorToEntryRoute(innerArmor: armor,
+						entryRoutePublicArmor: entry.armoredPublicKey) { wrapped in
+						guard let outer = try? wrapped.get(), outer != armor else { completion(nil); return }
+						DispatchQueue.global(qos: .utility).async {
+							let offer = postFetch(outer: outer, entryRouteID: entry.domain, parse: fetch)
+							DispatchQueue.main.async { completion(offer) }
+						}
+					}
 				}
 			}
 		}
@@ -300,43 +329,34 @@ enum BeamioVoiceOfferIdentity {
 		}
 	}
 
-	private static func extractOfferArmor(_ text: String) -> String? {
-		guard !text.isEmpty else { return nil }
-		func fromObject(_ obj: [String: Any]) -> String? {
-			guard obj["ok"] as? Bool == true,
-			      let offer = obj["offerArmor"] as? String,
-			      offer.contains("BEGIN PGP MESSAGE")
-			else { return nil }
-			return offer
-		}
-		if let data = text.data(using: .utf8),
-		   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-		   let offer = fromObject(obj)
-		{
-			return offer
-		}
-		if let rangeStart = text.range(of: "{"),
-		   let rangeEnd = text.range(of: "}", options: .backwards),
-		   rangeStart.lowerBound < rangeEnd.upperBound
-		{
-			let slice = String(text[rangeStart.lowerBound..<rangeEnd.upperBound])
-			if let sliceData = slice.data(using: .utf8),
-			   let obj = try? JSONSerialization.jsonObject(with: sliceData) as? [String: Any],
-			   let offer = fromObject(obj)
-			{
-				return offer
-			}
-		}
-		return nil
+	private static func postFetch(outer: String, entryRouteID: String, parse: (String) -> String?) -> String? {
+		let response = BeamioSiCipherPost.relayPost(routeID: entryRouteID, armor: outer, timeout: 5)
+		guard response.error.isEmpty, response.status == 200 else { return nil }
+		return parse(response.body)
+	}
+
+	static func extractOfferArmor(_ text: String, callId: String, sessionId: String, nowMs: Int64) -> String? {
+		guard text.utf8.count <= 55_000,
+		      let object = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
+		      BeamioNativeVoiceChannel.postResult(status: 200, body: text, transportError: "").ok,
+		      object["callId"] as? String == callId, object["sessionId"] as? String == sessionId,
+		      let expiry = OfferV4Verifier.integer(object["expiresAt"]), expiry > nowMs,
+		      let armor = object["offerArmor"] as? String, armor.utf8.count <= 48_000,
+		      armor.hasPrefix("-----BEGIN PGP MESSAGE-----"),
+		      armor.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("-----END PGP MESSAGE-----")
+		else { return nil }
+		return armor
 	}
 
 	// MARK: - Verify
 
-	private static func parseAndVerify(
+	/// Product verify path for inbound voice_call_offer_v1 (internal for @testable host tests).
+	static func parseAndVerify(
 		plaintext: String,
 		callId: String,
 		sessionId: String,
 		expectedCallerEoa: String? = nil,
+		declineEffects: BeamioNativeVoiceSignaling.DeclineEffects = .production,
 		completion: @escaping (Resolved?) -> Void
 	) {
 		// Outer chat envelope may wrap the offer; walk nested `text` / flatten.
@@ -387,6 +407,27 @@ enum BeamioVoiceOfferIdentity {
 				let toField = (offer["to"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
 				let offerCallId = (offer["callId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
 				let offerSessionId = (offer["sessionId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+				// A proto 3 incoming offer never rings. It is declined with the existing reject (reason declined, no proto
+				// field), its call is ended, and nothing is cached or looked up. The chat line (E1) and the mailbox or PushKit
+				// resolve (E2) both verify here, so the refusal sits at this one point, before rememberOffer.
+				if protoOf(offer) == 3 {
+					BeamioNativeVoiceSignaling.declineProto3Incoming(
+						Resolved(
+							callerEoa: eoa,
+							beamioTag: "",
+							shortAddress: BeamioIncomingAddressFormat.short(eoa),
+							callId: (offerCallId?.isEmpty == false ? offerCallId! : callId),
+							sessionId: (offerSessionId?.isEmpty == false ? offerSessionId! : sessionId),
+							to: toField,
+							proto: 3,
+							callerPgpArmored: Resolved.decodeArmor((offer["callerPgp"] as? String) ?? ""),
+							callerRouteArmored: Resolved.decodeArmor((offer["callerRoute"] as? String) ?? "")
+						),
+						effects: declineEffects
+					)
+					completion(nil)
+					return
+				}
 				// Dedupe record after verification (v38 §42): quota per recovered R, fail closed when over.
 				let dedupCallId = (offerCallId?.isEmpty == false ? offerCallId! : callId)
 				let dedupSessionId = (offerSessionId?.isEmpty == false ? offerSessionId! : sessionId)
@@ -410,7 +451,8 @@ enum BeamioVoiceOfferIdentity {
 						proto: Self.protoOf(offer),
 						callerPgpArmored: Resolved.decodeArmor((offer["callerPgp"] as? String) ?? ""),
 						callerRouteArmored: Resolved.decodeArmor((offer["callerRoute"] as? String) ?? ""),
-						signedExpiresAtMs: expiresAtMs(of: offer)
+						signedExpiresAtMs: expiresAtMs(of: offer),
+						ringWindowOver: BeamioNativeVoiceSignaling.offerRingWindowOver(offer: offer)
 					)
 					BeamioNativeVoiceSignaling.rememberOffer(resolved)
 					NSLog(
@@ -435,40 +477,25 @@ enum BeamioVoiceOfferIdentity {
 	}
 
 	/// Late-offer rule (v37 §41): an offer is applied only while `now` has not passed its signed expiresAt.
-	/// The clock of the offer path. Production reads the system time; a test build may pin it (BEAMIO_TEST_HOOKS only).
+	/// The clock of the offer path. Production reads the system time.
 	static func nowMs() -> Double {
-		#if BEAMIO_TEST_HOOKS
-		if let pinned = nowMsForTests { return pinned }
-		#endif
 		return Date().timeIntervalSince1970 * 1000
 	}
-
-	#if BEAMIO_TEST_HOOKS
-	/// Test only: pins the offer path clock. nil restores the system clock.
-	static var nowMsForTests: Double?
-	#endif
 
 	static func withinSignedExpiry(_ offer: Resolved, nowMs: Double = BeamioVoiceOfferIdentity.nowMs()) -> Bool {
 		offer.signedExpiresAtMs > 0 && nowMs <= offer.signedExpiresAtMs
 	}
 
 	static func extractVoiceOffer(from plaintext: String) -> [String: Any]? {
+		// Only the signed `text` of a chat envelope is followed. Fields beside `text` are outside the signature.
 		func walk(_ value: Any, depth: Int) -> [String: Any]? {
-			guard depth < 8 else { return nil }
-			if let dict = value as? [String: Any] {
-				if let type = dict["type"] as? String, type == "voice_call_offer_v1" {
-					return dict
-				}
-				if let text = dict["text"] as? String,
-				   let nested = parseJsonObject(text)
-				{
-					if let hit = walk(nested, depth: depth + 1) { return hit }
-				}
-				for (_, v) in dict {
-					if let hit = walk(v, depth: depth + 1) { return hit }
-				}
+			guard depth < 8, let dict = value as? [String: Any] else { return nil }
+			if let type = dict["type"] as? String, type == "voice_call_offer_v1" {
+				return dict
 			}
-			if let s = value as? String, let nested = parseJsonObject(s) {
+			if let text = dict["text"] as? String,
+			   let nested = parseJsonObject(text)
+			{
 				return walk(nested, depth: depth + 1)
 			}
 			return nil
@@ -535,17 +562,3 @@ enum BeamioVoiceOfferIdentity {
 		].joined(separator: "\n")
 	}
 }
-
-#if BEAMIO_TEST_HOOKS
-extension BeamioVoiceOfferIdentity {
-	/// Test-only entry to the production parse-and-verify path (BEAMIO_TEST_HOOKS builds only; absent from release).
-	static func parseAndVerifyForTests(
-		plaintext: String,
-		callId: String,
-		sessionId: String,
-		completion: @escaping (Resolved?) -> Void
-	) {
-		parseAndVerify(plaintext: plaintext, callId: callId, sessionId: sessionId, completion: completion)
-	}
-}
-#endif

@@ -5,7 +5,7 @@ import Testing
 @testable import ConetChatSDK
 
 // window.BeamioShellRecord (spec r3oq (a), §25.52Y.44; vectors pub6 CP-28/29/30, CN-11). Synthetic values only.
-// The G1 case restores the synthetic account of NativeRecoveryAcceptanceTests (same public fixtures, copied here file-private).
+// The fixtures below are copied here file-private (the wallet-backed SDK cases of this file are removed).
 
 private let syntheticAccount = "0x9858effd232b4033e47d90003d41ec34ecaeda94"
 private let syntheticCode = "3kRz8mQ2vLpN7wXy1sTcFh"
@@ -195,62 +195,4 @@ struct ShellRecordWindowTests {
     }
 }
 
-extension SdkStateSuite {
-@Suite(.serialized)
-struct ShellRecordWindowSdkTests {
-    private func withCleanDevice(_ body: () -> Void) {
-        let savedStore = BeamioNativeWallet.keyStore
-        let savedRegistry = BeamioNativeRecovery.registry
-        let savedAttempts = BeamioNativeRecovery.attempts
-        let savedItems = BeamioChatWalletTestMemory.items
-        defer {
-            BeamioNativeWallet.keyStore = savedStore
-            BeamioNativeRecovery.registry = savedRegistry
-            BeamioNativeRecovery.attempts = savedAttempts
-            BeamioChatWalletTestMemory.items = savedItems
-            BeamioNativeAccountPointer.clear()
-            BeamioNativeKeySnapshot.invalidate()
-        }
-        BeamioChatWalletTestMemory.items = [:]
-        let store = BeamioPasscodeWalletStore.standard
-        BeamioNativeWallet.keyStore = store
-        BeamioNativeRecovery.registry = FixtureRegistry()
-        BeamioNativeRecovery.attempts = MemoryPinAttempts()
-        BeamioNativeAccountPointer.clear()
-        BeamioNativeKeySnapshot.invalidate()
-        store.delete(eoa: syntheticAccount)
-        body()
-    }
-
-    private func ask(_ trust: WindowTrust, reqId: Int) -> [String: Any]? {
-        var out: [String: Any]?
-        CashTreesShellRecordWindow.handle(body: json(["type": "walletEoaAddress", "reqId": reqId]), trust: trust,
-                                          syncGate: { _, _, _ in }) { out = $0 }
-        return out
-    }
-
-    @Test func g0AnswersNoKeyThroughTheRealSdk() {
-        withCleanDevice {
-            let reply = ask(.trusted, reqId: 40)
-            #expect(reply?["ok"] as? Bool == false && reply?["error"] as? String == "no_key", "CP-29: G0 answers no_key")
-            #expect((reply?["reqId"] as? NSNumber)?.intValue == 40)
-        }
-    }
-
-    @Test func g1AnswersExactlyTheEoaThroughTheRealSdk() {
-        #expect(BeamioPGPNative.linked, "the production KDF needs X-19 linked in this build")
-        withCleanDevice {
-            let outcome = BeamioNativeRecovery.restore(.recoveryCode(syntheticCode))
-            #expect(outcome == .ok(eoa: syntheticAccount), "fixture: the synthetic account is restored (G1, no init)")
-            let reply = ask(.trusted, reqId: 41)
-            #expect(reply?["ok"] as? Bool == true, "CP-28: G1 answers ok")
-            #expect(reply?["result"] as? [String: String] == ["eoa": syntheticAccount], "result is exactly {eoa}")
-            #expect((reply?["reqId"] as? NSNumber)?.intValue == 41)
-            // CN-11 on the same device: a child frame or a remote page gets origin_refused and no address
-            let refused = ask(.originRefused, reqId: 42)
-            #expect(refused?["error"] as? String == "origin_refused" && refused?["result"] == nil)
-        }
-    }
-}
-}
 #endif

@@ -128,14 +128,8 @@ final class CashTreesPWAUpdateDaemon {
         postUpdateAvailable(current: store.activeVersion(), pending: manifest.ver)
     }
 
-    /// The manifest URL, the bundle base and the URL check. Production: https on the OTA host allowlist. A build compiled
-    /// with BEAMIO_QA_OTA may point at a loopback stub from its own Info.plist; no other build can.
+    /// The manifest URL, the bundle base and the URL check. Production: https on the OTA host allowlist.
     private static func endpoint() -> (manifest: URL, bundleBase: URL, allowed: (URL) -> Bool)? {
-        #if BEAMIO_QA_OTA
-        if let qa = CashTreesPWAOtaQA.manifestURL {
-            return (qa, qa.deletingLastPathComponent(), { $0.scheme == "http" && $0.host == "127.0.0.1" && $0.port == qa.port })
-        }
-        #endif
         return (CashTreesPWAScheme.remoteUpdateManifestURL, CashTreesPWAScheme.remoteBundleBaseURL,
                 { BeamioOutboundHosts.allows($0, hosts: BeamioOutboundHosts.otaHosts) })
     }

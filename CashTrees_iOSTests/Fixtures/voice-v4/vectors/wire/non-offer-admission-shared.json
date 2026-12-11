@@ -1,0 +1,1244 @@
+{
+  "cases": [
+    {
+      "offer": {
+        "callId": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "sessionId": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "type": "voice_call_offer_v1",
+        "expiresAt": 1796256900000,
+        "sig": "0x6f4b849460202290b4ff1d0276e0f5cd570d4c5464fca23fa5e56476ce7373da37b8008996a5f5f5da3d97ccd1d774744a1a8b3e7ad6514ecf2bfe7e45221c211c",
+        "codec": "opus",
+        "createdAt": 1796256000000,
+        "cv": {
+          "temp": "0x5cbdd86a2fa8dc4bddd8a8f69dba48572eec07fb",
+          "wk": "BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU=",
+          "auth": {
+            "sig": "0x136b1d24f70854a7e3176eb8af048a3717f8b5dd37915642c08c6c1da669bd98503e0e569e75a9944523599231f98e70e283e9a4917f59cbadd359af8c65e1141b",
+            "validUntil": 1796256900000,
+            "from": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a"
+          },
+          "tempPgpFpr": "ad8fdb96eb17c8eabbbf21c83ebc8623b5ff7be7",
+          "tempPgpArmor": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nxjMEaxCSKhYJKwYBBAHaRw8BAQdASTXvR5duaf/8+Etiws7Uc2MwfoDQDPcE\nCcZ87jvl+GTND1Y0IGN2IFRFU1QgT05MWcLAEwQTFgoAhQWCaxCSKgMLCQcJ\nED68hiO1/3vnRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5v\ncmeSGWHkC9gtNLHOqxeSTVDx4IrZVoS8sDDeGFQMSDOAHwUVCggODAQWAAIB\nAhkBApsDAh4BFiEErY/blusXyOq7vyHIPryGI7X/e+cAAENtAQCjjRlvFKyQ\nTjSs6MVP6Q0Fs468yzdYLRwdgdhs7GXIpQD5Adil2fG+wOR/OFGrHnivoTML\n8BDrYJ9XDWiy2JWxbQzOOARrEJIqEgorBgEEAZdVAQUBAQdANSdM6RZxrSiM\nA/2SgzLRBX32KqnmvdOFF0kNeZ3aKGsDAQgHwr4EGBYKAHAFgmsQkioJED68\nhiO1/3vnRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5vcmdw\nGbyKpqjJhn4GWp2gkd7LZ+RZ2ho/UJWAtpiAgmagpgKbDBYhBK2P25brF8jq\nu78hyD68hiO1/3vnAABS3gD/cRgqF28w+DgrUNADij1lN25C9jTMRo4YSTbY\nHDtToh4BAMFi3qXMTdw3LPF/+szl0U5hgyWcsRoDBWXdpgUcfHcO\n=fjL/\n-----END PGP PUBLIC KEY BLOCK-----\n",
+          "key": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+          "sid": "11111111111111111111111111111111"
+        },
+        "cV": {
+          "temp": "0x7564105e977516c53be337314c7e53838967bdac",
+          "wk": "BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY=",
+          "auth": {
+            "sig": "0xda89a99b3b729303a866f37a6ed84547868ccafb26b710ff80c505a1e5a7beec30c43c736a3b936dec3ae0de1f29dfc555ba26279fc2463a33b3cee039ea5a491c",
+            "validUntil": 1796256900000,
+            "from": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a"
+          },
+          "tempPgpFpr": "d7ffac44c1e933b6bf9bde06fd752fa828ed48a3",
+          "tempPgpArmor": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nxjMEaxCSKhYJKwYBBAHaRw8BAQdAI5ufGJ/qNDawkesshg29d/XJOvA6dTQh\nMvAIi9xsWaXND1Y0IGNWIFRFU1QgT05MWcLAEwQTFgoAhQWCaxCSKgMLCQcJ\nEP11L6go7UijRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5v\ncmfl/Ctn8pcTDjysyrJ3D08ao9p4KztViPI80bDn5HeF4QUVCggODAQWAAIB\nAhkBApsDAh4BFiEE1/+sRMHpM7a/m94G/XUvqCjtSKMAACIqAQCoSDCjSJ0H\n0BAI9M3JTbNbErDkCRMgm2OeECmDRyXW5gD/VpSh/DDmIy+jmI9RX9zQ2TEs\njyfbiKU3JWCnez/x+A7OOARrEJIqEgorBgEEAZdVAQUBAQdAYoguO5DBXv3l\nAmfnNWK3CtSXhNoy11QEmQHtuARQ/i8DAQgHwr4EGBYKAHAFgmsQkioJEP11\nL6go7UijRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5vcmdL\nr8NGJfpTv0dA2TOGE1cIbMOQdJ6Z1S/UG+kxPOfD5QKbDBYhBNf/rETB6TO2\nv5veBv11L6go7UijAACWMAEAm28cg3L5QICKnqCksxzGpgsbDEdcoI0283De\nXT/bvDABAPLtOUKgVTy/6cXKRk1GYpIlNbt03mNRY87ZlA9Z5DQI\n=Ctrc\n-----END PGP PUBLIC KEY BLOCK-----\n",
+          "key": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=",
+          "sid": "22222222222222222222222222222222"
+        },
+        "proto": 4,
+        "from": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a",
+        "to": "0x1563915e194d8cfba1943570603f7606a3115508",
+        "timestamp": 1796256000000
+      },
+      "expect": "accept",
+      "failureCode": null,
+      "id": "positive_accept_in_window",
+      "outerFrom": "0x1563915e194d8cfba1943570603f7606a3115508",
+      "layer": "sdk_inbound",
+      "accept": {
+        "callId": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "cV_pay": {
+          "sig": "0xea4749b8bb2f65fb203952bc85b22d4ef297b8a734129289218eb0079f147bd368e0450c3130217342273c7a37893b2eb55b162153e2861c6e55619a82bff2f11c",
+          "temp": "0x7564105e977516c53be337314c7e53838967bdac",
+          "notAfter": 1796256900,
+          "role": "cV",
+          "maxBytes": 0,
+          "maxSeconds": 0
+        },
+        "cv_pay": {
+          "sig": "0xaf308ba3d145e1b065892f3611b0b17bcb2e4d3d73d04e0ad9c110ab928c283c55277f9e77ac848b3158da0ec2af1d72f0f2e6990630334ab723ea2adc8f06231b",
+          "temp": "0x5cbdd86a2fa8dc4bddd8a8f69dba48572eec07fb",
+          "notAfter": 1796256900,
+          "role": "cv",
+          "maxBytes": 0,
+          "maxSeconds": 0
+        },
+        "sessionId": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "type": "voice_call_accept_v1",
+        "expiresAt": 1796256900000,
+        "sig": "0x7e222af4914c1293aa85bd2a7acdeab840f303fd6a1ce0424559fa287b9371df6e77314fb303e2f9269ac490d728dda1d8594bb3541df93371c5dca449d20fde1c",
+        "createdAt": 1796256001000,
+        "ev": {
+          "temp": "0xe1fae9b4fab2f5726677ecfa912d96b0b683e6a9",
+          "wk": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=",
+          "auth": {
+            "sig": "0xd78491cb961cc2ca597ed8b50e629f1f1f96ef7cbd83c78b264c2aa0c4af59463904c50d42175650ed802a8fc065a23a01e41bbbb68f1cef431d4bef419f0b531b",
+            "validUntil": 1796256900000,
+            "from": "0x1563915e194d8cfba1943570603f7606a3115508"
+          },
+          "tempPgpFpr": "1d119a3e277e21ea4dd2c603a6c80f466636e6ab",
+          "relay": "TESTRELAY3",
+          "tempPgpArmor": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nxjMEaxCSKhYJKwYBBAHaRw8BAQdAtGHS6o99to0wZ51p9sBfL4lSIpsSRa8d\ngH0ujmwyNiXND1Y0IGV2IFRFU1QgT05MWcLAEwQTFgoAhQWCaxCSKgMLCQcJ\nEKbID0ZmNuarRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5v\ncmeD266J724Tu+u24YVpgksA9l9nHR4VtL2hYaoseZpyYAUVCggODAQWAAIB\nAhkBApsDAh4BFiEEHRGaPid+IepN0sYDpsgPRmY25qsAAHgfAQC8Fx1pERyi\ngnrW6PDCBnsZZLbTP3QGaD6cR4hsNHg3IgEA1StYEyrABUQ7THeuHx0moSM9\ndTYveknyK0dJudFVggrOOARrEJIqEgorBgEEAZdVAQUBAQdALKNo1syUxL4W\nnP+SlWavAfMStfeXQje6ONx9/4Ao4QsDAQgHwr4EGBYKAHAFgmsQkioJEKbI\nD0ZmNuarRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5vcmfE\nGTwlgsRRXHcCrOaBupzixEN0wSb6im6AiWQDxLHr5wKbDBYhBB0Rmj4nfiHq\nTdLGA6bID0ZmNuarAABUXAEA1gS4FoWf96R+1EcmyZo+8EehEmwP1lzXP8HP\nfUPhBsYBAMLtp2VLC94reByOwYIIz7VE0qQZdhO10GqZjkp/6bIJ\n=74Mr\n-----END PGP PUBLIC KEY BLOCK-----\n",
+          "key": "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM=",
+          "sid": "33333333333333333333333333333333"
+        },
+        "eV": {
+          "temp": "0xdb2430b4e9ac14be6554d3942822be74811a1af9",
+          "wk": "CAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg=",
+          "auth": {
+            "sig": "0x790c44f1ed828949fa9a1c5b7b189cff8f8ce0cd3f966e16adff00def5b888c224b21c5a12d8ad7b26cafacf26e59539a1b9317ac1168e8d9ab55ee16548dfea1b",
+            "validUntil": 1796256900000,
+            "from": "0x1563915e194d8cfba1943570603f7606a3115508"
+          },
+          "tempPgpFpr": "507c75720f82862d061172cea01e3ce329571517",
+          "relay": "TESTRELAY4",
+          "tempPgpArmor": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nxjMEaxCSKhYJKwYBBAHaRw8BAQdADzDqdf6gi7N1IsfLgddZIIVVlnakqS07\nbfoxbo7eFJjND1Y0IGVWIFRFU1QgT05MWcLAEwQTFgoAhQWCaxCSKgMLCQcJ\nEKAePOMpVxUXRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5v\ncmeIikbfmXpZ7fhNI6PsnJIQho5v/SbYTWwKrZ/c6u9j6AUVCggODAQWAAIB\nAhkBApsDAh4BFiEEUHx1cg+Chi0GEXLOoB484ylXFRcAAN8VAP9yUKL8plyN\nJfEkYto26p6D4cE9HTqSnhIRLuJfW3g0VAD+JVUwbykj6JkvGqDs3+VEKw3L\n4MWzC/xdRLIRGSzf0gfOOARrEJIqEgorBgEEAZdVAQUBAQdATSCu+KPrifbF\n7QTt2Y/rWIhM3+713EF6bbM7Q9vPOHgDAQgHwr4EGBYKAHAFgmsQkioJEKAe\nPOMpVxUXRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5vcmdn\nWeIhCV847JtbiXbaBeZSRnsFOdfGomQb06OYLVHFfQKbDBYhBFB8dXIPgoYt\nBhFyzqAePOMpVxUXAAC4LAD/RPxN92ETmkiVE5Vb+A5rNk8tS93vJHAQ3GKf\nmEAlWVABAMVu7bcCHFv+k2hA1YNWJ3iMJoGOJalTTcRNoGrlxRcL\n=Kf2L\n-----END PGP PUBLIC KEY BLOCK-----\n",
+          "key": "BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ=",
+          "sid": "44444444444444444444444444444444"
+        },
+        "proto": 4,
+        "eV_pay": {
+          "sig": "0x0e499b5763db617a114988093159e22e398748319dea35fd9168b8cc3cb209fb0083fd3fbaaa55832672b8e0f2f0012d2ca8b0186e9c43d9848ad64d3c0a15821c",
+          "temp": "0xdb2430b4e9ac14be6554d3942822be74811a1af9",
+          "notAfter": 1796256900,
+          "role": "eV",
+          "maxBytes": 0,
+          "maxSeconds": 0
+        },
+        "from": "0x1563915e194d8cfba1943570603f7606a3115508",
+        "to": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a",
+        "ev_pay": {
+          "sig": "0x89aed4c61c4adbe8f8ffbc101038f66cb6534005fa3123f071b4129b0356fc9f4bd030c8c439f6fb44e7bc4895e0bf5fe6a09881e4cd1f0c7754c3d06e22b7741c",
+          "temp": "0xe1fae9b4fab2f5726677ecfa912d96b0b683e6a9",
+          "notAfter": 1796256900,
+          "role": "ev",
+          "maxBytes": 0,
+          "maxSeconds": 0
+        }
+      }
+    },
+    {
+      "offer": {
+        "callId": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "sessionId": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "type": "voice_call_offer_v1",
+        "expiresAt": 1796256900000,
+        "sig": "0x6f4b849460202290b4ff1d0276e0f5cd570d4c5464fca23fa5e56476ce7373da37b8008996a5f5f5da3d97ccd1d774744a1a8b3e7ad6514ecf2bfe7e45221c211c",
+        "codec": "opus",
+        "createdAt": 1796256000000,
+        "cv": {
+          "temp": "0x5cbdd86a2fa8dc4bddd8a8f69dba48572eec07fb",
+          "wk": "BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU=",
+          "auth": {
+            "sig": "0x136b1d24f70854a7e3176eb8af048a3717f8b5dd37915642c08c6c1da669bd98503e0e569e75a9944523599231f98e70e283e9a4917f59cbadd359af8c65e1141b",
+            "validUntil": 1796256900000,
+            "from": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a"
+          },
+          "tempPgpFpr": "ad8fdb96eb17c8eabbbf21c83ebc8623b5ff7be7",
+          "tempPgpArmor": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nxjMEaxCSKhYJKwYBBAHaRw8BAQdASTXvR5duaf/8+Etiws7Uc2MwfoDQDPcE\nCcZ87jvl+GTND1Y0IGN2IFRFU1QgT05MWcLAEwQTFgoAhQWCaxCSKgMLCQcJ\nED68hiO1/3vnRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5v\ncmeSGWHkC9gtNLHOqxeSTVDx4IrZVoS8sDDeGFQMSDOAHwUVCggODAQWAAIB\nAhkBApsDAh4BFiEErY/blusXyOq7vyHIPryGI7X/e+cAAENtAQCjjRlvFKyQ\nTjSs6MVP6Q0Fs468yzdYLRwdgdhs7GXIpQD5Adil2fG+wOR/OFGrHnivoTML\n8BDrYJ9XDWiy2JWxbQzOOARrEJIqEgorBgEEAZdVAQUBAQdANSdM6RZxrSiM\nA/2SgzLRBX32KqnmvdOFF0kNeZ3aKGsDAQgHwr4EGBYKAHAFgmsQkioJED68\nhiO1/3vnRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5vcmdw\nGbyKpqjJhn4GWp2gkd7LZ+RZ2ho/UJWAtpiAgmagpgKbDBYhBK2P25brF8jq\nu78hyD68hiO1/3vnAABS3gD/cRgqF28w+DgrUNADij1lN25C9jTMRo4YSTbY\nHDtToh4BAMFi3qXMTdw3LPF/+szl0U5hgyWcsRoDBWXdpgUcfHcO\n=fjL/\n-----END PGP PUBLIC KEY BLOCK-----\n",
+          "key": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+          "sid": "11111111111111111111111111111111"
+        },
+        "cV": {
+          "temp": "0x7564105e977516c53be337314c7e53838967bdac",
+          "wk": "BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY=",
+          "auth": {
+            "sig": "0xda89a99b3b729303a866f37a6ed84547868ccafb26b710ff80c505a1e5a7beec30c43c736a3b936dec3ae0de1f29dfc555ba26279fc2463a33b3cee039ea5a491c",
+            "validUntil": 1796256900000,
+            "from": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a"
+          },
+          "tempPgpFpr": "d7ffac44c1e933b6bf9bde06fd752fa828ed48a3",
+          "tempPgpArmor": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nxjMEaxCSKhYJKwYBBAHaRw8BAQdAI5ufGJ/qNDawkesshg29d/XJOvA6dTQh\nMvAIi9xsWaXND1Y0IGNWIFRFU1QgT05MWcLAEwQTFgoAhQWCaxCSKgMLCQcJ\nEP11L6go7UijRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5v\ncmfl/Ctn8pcTDjysyrJ3D08ao9p4KztViPI80bDn5HeF4QUVCggODAQWAAIB\nAhkBApsDAh4BFiEE1/+sRMHpM7a/m94G/XUvqCjtSKMAACIqAQCoSDCjSJ0H\n0BAI9M3JTbNbErDkCRMgm2OeECmDRyXW5gD/VpSh/DDmIy+jmI9RX9zQ2TEs\njyfbiKU3JWCnez/x+A7OOARrEJIqEgorBgEEAZdVAQUBAQdAYoguO5DBXv3l\nAmfnNWK3CtSXhNoy11QEmQHtuARQ/i8DAQgHwr4EGBYKAHAFgmsQkioJEP11\nL6go7UijRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5vcmdL\nr8NGJfpTv0dA2TOGE1cIbMOQdJ6Z1S/UG+kxPOfD5QKbDBYhBNf/rETB6TO2\nv5veBv11L6go7UijAACWMAEAm28cg3L5QICKnqCksxzGpgsbDEdcoI0283De\nXT/bvDABAPLtOUKgVTy/6cXKRk1GYpIlNbt03mNRY87ZlA9Z5DQI\n=Ctrc\n-----END PGP PUBLIC KEY BLOCK-----\n",
+          "key": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=",
+          "sid": "22222222222222222222222222222222"
+        },
+        "proto": 4,
+        "from": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a",
+        "to": "0x1563915e194d8cfba1943570603f7606a3115508",
+        "timestamp": 1796256000000
+      },
+      "expect": "accept",
+      "failureCode": null,
+      "id": "positive_reject_preconnect",
+      "outerFrom": "0x1563915e194d8cfba1943570603f7606a3115508",
+      "signal": {
+        "callId": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "createdAt": 1796256001000,
+        "reason": "declined",
+        "proto": 4,
+        "from": "0x1563915e194d8cfba1943570603f7606a3115508",
+        "sessionId": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "to": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a",
+        "type": "voice_call_reject_v1",
+        "expiresAt": 1796256900000,
+        "timestamp": 1796256001000
+      },
+      "layer": "sdk_inbound"
+    },
+    {
+      "offer": {
+        "callId": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "sessionId": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "type": "voice_call_offer_v1",
+        "expiresAt": 1796256900000,
+        "sig": "0x6f4b849460202290b4ff1d0276e0f5cd570d4c5464fca23fa5e56476ce7373da37b8008996a5f5f5da3d97ccd1d774744a1a8b3e7ad6514ecf2bfe7e45221c211c",
+        "codec": "opus",
+        "createdAt": 1796256000000,
+        "cv": {
+          "temp": "0x5cbdd86a2fa8dc4bddd8a8f69dba48572eec07fb",
+          "wk": "BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU=",
+          "auth": {
+            "sig": "0x136b1d24f70854a7e3176eb8af048a3717f8b5dd37915642c08c6c1da669bd98503e0e569e75a9944523599231f98e70e283e9a4917f59cbadd359af8c65e1141b",
+            "validUntil": 1796256900000,
+            "from": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a"
+          },
+          "tempPgpFpr": "ad8fdb96eb17c8eabbbf21c83ebc8623b5ff7be7",
+          "tempPgpArmor": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nxjMEaxCSKhYJKwYBBAHaRw8BAQdASTXvR5duaf/8+Etiws7Uc2MwfoDQDPcE\nCcZ87jvl+GTND1Y0IGN2IFRFU1QgT05MWcLAEwQTFgoAhQWCaxCSKgMLCQcJ\nED68hiO1/3vnRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5v\ncmeSGWHkC9gtNLHOqxeSTVDx4IrZVoS8sDDeGFQMSDOAHwUVCggODAQWAAIB\nAhkBApsDAh4BFiEErY/blusXyOq7vyHIPryGI7X/e+cAAENtAQCjjRlvFKyQ\nTjSs6MVP6Q0Fs468yzdYLRwdgdhs7GXIpQD5Adil2fG+wOR/OFGrHnivoTML\n8BDrYJ9XDWiy2JWxbQzOOARrEJIqEgorBgEEAZdVAQUBAQdANSdM6RZxrSiM\nA/2SgzLRBX32KqnmvdOFF0kNeZ3aKGsDAQgHwr4EGBYKAHAFgmsQkioJED68\nhiO1/3vnRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5vcmdw\nGbyKpqjJhn4GWp2gkd7LZ+RZ2ho/UJWAtpiAgmagpgKbDBYhBK2P25brF8jq\nu78hyD68hiO1/3vnAABS3gD/cRgqF28w+DgrUNADij1lN25C9jTMRo4YSTbY\nHDtToh4BAMFi3qXMTdw3LPF/+szl0U5hgyWcsRoDBWXdpgUcfHcO\n=fjL/\n-----END PGP PUBLIC KEY BLOCK-----\n",
+          "key": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+          "sid": "11111111111111111111111111111111"
+        },
+        "cV": {
+          "temp": "0x7564105e977516c53be337314c7e53838967bdac",
+          "wk": "BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY=",
+          "auth": {
+            "sig": "0xda89a99b3b729303a866f37a6ed84547868ccafb26b710ff80c505a1e5a7beec30c43c736a3b936dec3ae0de1f29dfc555ba26279fc2463a33b3cee039ea5a491c",
+            "validUntil": 1796256900000,
+            "from": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a"
+          },
+          "tempPgpFpr": "d7ffac44c1e933b6bf9bde06fd752fa828ed48a3",
+          "tempPgpArmor": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nxjMEaxCSKhYJKwYBBAHaRw8BAQdAI5ufGJ/qNDawkesshg29d/XJOvA6dTQh\nMvAIi9xsWaXND1Y0IGNWIFRFU1QgT05MWcLAEwQTFgoAhQWCaxCSKgMLCQcJ\nEP11L6go7UijRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5v\ncmfl/Ctn8pcTDjysyrJ3D08ao9p4KztViPI80bDn5HeF4QUVCggODAQWAAIB\nAhkBApsDAh4BFiEE1/+sRMHpM7a/m94G/XUvqCjtSKMAACIqAQCoSDCjSJ0H\n0BAI9M3JTbNbErDkCRMgm2OeECmDRyXW5gD/VpSh/DDmIy+jmI9RX9zQ2TEs\njyfbiKU3JWCnez/x+A7OOARrEJIqEgorBgEEAZdVAQUBAQdAYoguO5DBXv3l\nAmfnNWK3CtSXhNoy11QEmQHtuARQ/i8DAQgHwr4EGBYKAHAFgmsQkioJEP11\nL6go7UijRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5vcmdL\nr8NGJfpTv0dA2TOGE1cIbMOQdJ6Z1S/UG+kxPOfD5QKbDBYhBNf/rETB6TO2\nv5veBv11L6go7UijAACWMAEAm28cg3L5QICKnqCksxzGpgsbDEdcoI0283De\nXT/bvDABAPLtOUKgVTy/6cXKRk1GYpIlNbt03mNRY87ZlA9Z5DQI\n=Ctrc\n-----END PGP PUBLIC KEY BLOCK-----\n",
+          "key": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=",
+          "sid": "22222222222222222222222222222222"
+        },
+        "proto": 4,
+        "from": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a",
+        "to": "0x1563915e194d8cfba1943570603f7606a3115508",
+        "timestamp": 1796256000000
+      },
+      "expect": "accept",
+      "failureCode": null,
+      "id": "positive_ringing_preconnect",
+      "outerFrom": "0x1563915e194d8cfba1943570603f7606a3115508",
+      "signal": {
+        "callId": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "createdAt": 1796256001000,
+        "proto": 4,
+        "from": "0x1563915e194d8cfba1943570603f7606a3115508",
+        "sessionId": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "to": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a",
+        "type": "voice_call_ringing_v1",
+        "expiresAt": 1796256900000,
+        "timestamp": 1796256001000
+      },
+      "layer": "sdk_inbound"
+    },
+    {
+      "offer": {
+        "callId": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "sessionId": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "type": "voice_call_offer_v1",
+        "expiresAt": 1796256900000,
+        "sig": "0x6f4b849460202290b4ff1d0276e0f5cd570d4c5464fca23fa5e56476ce7373da37b8008996a5f5f5da3d97ccd1d774744a1a8b3e7ad6514ecf2bfe7e45221c211c",
+        "codec": "opus",
+        "createdAt": 1796256000000,
+        "cv": {
+          "temp": "0x5cbdd86a2fa8dc4bddd8a8f69dba48572eec07fb",
+          "wk": "BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU=",
+          "auth": {
+            "sig": "0x136b1d24f70854a7e3176eb8af048a3717f8b5dd37915642c08c6c1da669bd98503e0e569e75a9944523599231f98e70e283e9a4917f59cbadd359af8c65e1141b",
+            "validUntil": 1796256900000,
+            "from": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a"
+          },
+          "tempPgpFpr": "ad8fdb96eb17c8eabbbf21c83ebc8623b5ff7be7",
+          "tempPgpArmor": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nxjMEaxCSKhYJKwYBBAHaRw8BAQdASTXvR5duaf/8+Etiws7Uc2MwfoDQDPcE\nCcZ87jvl+GTND1Y0IGN2IFRFU1QgT05MWcLAEwQTFgoAhQWCaxCSKgMLCQcJ\nED68hiO1/3vnRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5v\ncmeSGWHkC9gtNLHOqxeSTVDx4IrZVoS8sDDeGFQMSDOAHwUVCggODAQWAAIB\nAhkBApsDAh4BFiEErY/blusXyOq7vyHIPryGI7X/e+cAAENtAQCjjRlvFKyQ\nTjSs6MVP6Q0Fs468yzdYLRwdgdhs7GXIpQD5Adil2fG+wOR/OFGrHnivoTML\n8BDrYJ9XDWiy2JWxbQzOOARrEJIqEgorBgEEAZdVAQUBAQdANSdM6RZxrSiM\nA/2SgzLRBX32KqnmvdOFF0kNeZ3aKGsDAQgHwr4EGBYKAHAFgmsQkioJED68\nhiO1/3vnRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5vcmdw\nGbyKpqjJhn4GWp2gkd7LZ+RZ2ho/UJWAtpiAgmagpgKbDBYhBK2P25brF8jq\nu78hyD68hiO1/3vnAABS3gD/cRgqF28w+DgrUNADij1lN25C9jTMRo4YSTbY\nHDtToh4BAMFi3qXMTdw3LPF/+szl0U5hgyWcsRoDBWXdpgUcfHcO\n=fjL/\n-----END PGP PUBLIC KEY BLOCK-----\n",
+          "key": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+          "sid": "11111111111111111111111111111111"
+        },
+        "cV": {
+          "temp": "0x7564105e977516c53be337314c7e53838967bdac",
+          "wk": "BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY=",
+          "auth": {
+            "sig": "0xda89a99b3b729303a866f37a6ed84547868ccafb26b710ff80c505a1e5a7beec30c43c736a3b936dec3ae0de1f29dfc555ba26279fc2463a33b3cee039ea5a491c",
+            "validUntil": 1796256900000,
+            "from": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a"
+          },
+          "tempPgpFpr": "d7ffac44c1e933b6bf9bde06fd752fa828ed48a3",
+          "tempPgpArmor": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nxjMEaxCSKhYJKwYBBAHaRw8BAQdAI5ufGJ/qNDawkesshg29d/XJOvA6dTQh\nMvAIi9xsWaXND1Y0IGNWIFRFU1QgT05MWcLAEwQTFgoAhQWCaxCSKgMLCQcJ\nEP11L6go7UijRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5v\ncmfl/Ctn8pcTDjysyrJ3D08ao9p4KztViPI80bDn5HeF4QUVCggODAQWAAIB\nAhkBApsDAh4BFiEE1/+sRMHpM7a/m94G/XUvqCjtSKMAACIqAQCoSDCjSJ0H\n0BAI9M3JTbNbErDkCRMgm2OeECmDRyXW5gD/VpSh/DDmIy+jmI9RX9zQ2TEs\njyfbiKU3JWCnez/x+A7OOARrEJIqEgorBgEEAZdVAQUBAQdAYoguO5DBXv3l\nAmfnNWK3CtSXhNoy11QEmQHtuARQ/i8DAQgHwr4EGBYKAHAFgmsQkioJEP11\nL6go7UijRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5vcmdL\nr8NGJfpTv0dA2TOGE1cIbMOQdJ6Z1S/UG+kxPOfD5QKbDBYhBNf/rETB6TO2\nv5veBv11L6go7UijAACWMAEAm28cg3L5QICKnqCksxzGpgsbDEdcoI0283De\nXT/bvDABAPLtOUKgVTy/6cXKRk1GYpIlNbt03mNRY87ZlA9Z5DQI\n=Ctrc\n-----END PGP PUBLIC KEY BLOCK-----\n",
+          "key": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=",
+          "sid": "22222222222222222222222222222222"
+        },
+        "proto": 4,
+        "from": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a",
+        "to": "0x1563915e194d8cfba1943570603f7606a3115508",
+        "timestamp": 1796256000000
+      },
+      "expect": "accept",
+      "failureCode": null,
+      "id": "positive_timeout_preconnect",
+      "outerFrom": "0x1563915e194d8cfba1943570603f7606a3115508",
+      "signal": {
+        "callId": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "createdAt": 1796256001000,
+        "reason": "timeout",
+        "proto": 4,
+        "from": "0x1563915e194d8cfba1943570603f7606a3115508",
+        "sessionId": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "to": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a",
+        "type": "voice_call_timeout_v1",
+        "expiresAt": 1796256900000,
+        "timestamp": 1796256001000
+      },
+      "layer": "sdk_inbound"
+    },
+    {
+      "offer": {
+        "callId": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "sessionId": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "type": "voice_call_offer_v1",
+        "expiresAt": 1796256900000,
+        "sig": "0x6f4b849460202290b4ff1d0276e0f5cd570d4c5464fca23fa5e56476ce7373da37b8008996a5f5f5da3d97ccd1d774744a1a8b3e7ad6514ecf2bfe7e45221c211c",
+        "codec": "opus",
+        "createdAt": 1796256000000,
+        "cv": {
+          "temp": "0x5cbdd86a2fa8dc4bddd8a8f69dba48572eec07fb",
+          "wk": "BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU=",
+          "auth": {
+            "sig": "0x136b1d24f70854a7e3176eb8af048a3717f8b5dd37915642c08c6c1da669bd98503e0e569e75a9944523599231f98e70e283e9a4917f59cbadd359af8c65e1141b",
+            "validUntil": 1796256900000,
+            "from": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a"
+          },
+          "tempPgpFpr": "ad8fdb96eb17c8eabbbf21c83ebc8623b5ff7be7",
+          "tempPgpArmor": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nxjMEaxCSKhYJKwYBBAHaRw8BAQdASTXvR5duaf/8+Etiws7Uc2MwfoDQDPcE\nCcZ87jvl+GTND1Y0IGN2IFRFU1QgT05MWcLAEwQTFgoAhQWCaxCSKgMLCQcJ\nED68hiO1/3vnRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5v\ncmeSGWHkC9gtNLHOqxeSTVDx4IrZVoS8sDDeGFQMSDOAHwUVCggODAQWAAIB\nAhkBApsDAh4BFiEErY/blusXyOq7vyHIPryGI7X/e+cAAENtAQCjjRlvFKyQ\nTjSs6MVP6Q0Fs468yzdYLRwdgdhs7GXIpQD5Adil2fG+wOR/OFGrHnivoTML\n8BDrYJ9XDWiy2JWxbQzOOARrEJIqEgorBgEEAZdVAQUBAQdANSdM6RZxrSiM\nA/2SgzLRBX32KqnmvdOFF0kNeZ3aKGsDAQgHwr4EGBYKAHAFgmsQkioJED68\nhiO1/3vnRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5vcmdw\nGbyKpqjJhn4GWp2gkd7LZ+RZ2ho/UJWAtpiAgmagpgKbDBYhBK2P25brF8jq\nu78hyD68hiO1/3vnAABS3gD/cRgqF28w+DgrUNADij1lN25C9jTMRo4YSTbY\nHDtToh4BAMFi3qXMTdw3LPF/+szl0U5hgyWcsRoDBWXdpgUcfHcO\n=fjL/\n-----END PGP PUBLIC KEY BLOCK-----\n",
+          "key": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+          "sid": "11111111111111111111111111111111"
+        },
+        "cV": {
+          "temp": "0x7564105e977516c53be337314c7e53838967bdac",
+          "wk": "BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY=",
+          "auth": {
+            "sig": "0xda89a99b3b729303a866f37a6ed84547868ccafb26b710ff80c505a1e5a7beec30c43c736a3b936dec3ae0de1f29dfc555ba26279fc2463a33b3cee039ea5a491c",
+            "validUntil": 1796256900000,
+            "from": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a"
+          },
+          "tempPgpFpr": "d7ffac44c1e933b6bf9bde06fd752fa828ed48a3",
+          "tempPgpArmor": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nxjMEaxCSKhYJKwYBBAHaRw8BAQdAI5ufGJ/qNDawkesshg29d/XJOvA6dTQh\nMvAIi9xsWaXND1Y0IGNWIFRFU1QgT05MWcLAEwQTFgoAhQWCaxCSKgMLCQcJ\nEP11L6go7UijRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5v\ncmfl/Ctn8pcTDjysyrJ3D08ao9p4KztViPI80bDn5HeF4QUVCggODAQWAAIB\nAhkBApsDAh4BFiEE1/+sRMHpM7a/m94G/XUvqCjtSKMAACIqAQCoSDCjSJ0H\n0BAI9M3JTbNbErDkCRMgm2OeECmDRyXW5gD/VpSh/DDmIy+jmI9RX9zQ2TEs\njyfbiKU3JWCnez/x+A7OOARrEJIqEgorBgEEAZdVAQUBAQdAYoguO5DBXv3l\nAmfnNWK3CtSXhNoy11QEmQHtuARQ/i8DAQgHwr4EGBYKAHAFgmsQkioJEP11\nL6go7UijRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5vcmdL\nr8NGJfpTv0dA2TOGE1cIbMOQdJ6Z1S/UG+kxPOfD5QKbDBYhBNf/rETB6TO2\nv5veBv11L6go7UijAACWMAEAm28cg3L5QICKnqCksxzGpgsbDEdcoI0283De\nXT/bvDABAPLtOUKgVTy/6cXKRk1GYpIlNbt03mNRY87ZlA9Z5DQI\n=Ctrc\n-----END PGP PUBLIC KEY BLOCK-----\n",
+          "key": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=",
+          "sid": "22222222222222222222222222222222"
+        },
+        "proto": 4,
+        "from": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a",
+        "to": "0x1563915e194d8cfba1943570603f7606a3115508",
+        "timestamp": 1796256000000
+      },
+      "expect": "accept",
+      "failureCode": null,
+      "id": "positive_end_preconnect",
+      "outerFrom": "0x1563915e194d8cfba1943570603f7606a3115508",
+      "signal": {
+        "callId": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "createdAt": 1796256001000,
+        "proto": 4,
+        "from": "0x1563915e194d8cfba1943570603f7606a3115508",
+        "sessionId": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "to": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a",
+        "type": "voice_end_v1",
+        "expiresAt": 1796256900000,
+        "timestamp": 1796256001000
+      },
+      "layer": "sdk_inbound"
+    },
+    {
+      "expect": "reject",
+      "failureCode": "unknown_voice_type",
+      "id": "reject_unknown_voice_type",
+      "outerFrom": "0x1563915e194d8cfba1943570603f7606a3115508",
+      "signal": {
+        "callId": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "createdAt": 1796256001000,
+        "proto": 4,
+        "from": "0x1563915e194d8cfba1943570603f7606a3115508",
+        "sessionId": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "to": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a",
+        "type": "voice_call_cancel_v1",
+        "expiresAt": 1796256900000,
+        "timestamp": 1796256001000
+      },
+      "layer": "sdk_inbound"
+    },
+    {
+      "offer": {
+        "callId": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "sessionId": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "type": "voice_call_offer_v1",
+        "expiresAt": 1796256900000,
+        "sig": "0x6f4b849460202290b4ff1d0276e0f5cd570d4c5464fca23fa5e56476ce7373da37b8008996a5f5f5da3d97ccd1d774744a1a8b3e7ad6514ecf2bfe7e45221c211c",
+        "codec": "opus",
+        "createdAt": 1796256000000,
+        "cv": {
+          "temp": "0x5cbdd86a2fa8dc4bddd8a8f69dba48572eec07fb",
+          "wk": "BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU=",
+          "auth": {
+            "sig": "0x136b1d24f70854a7e3176eb8af048a3717f8b5dd37915642c08c6c1da669bd98503e0e569e75a9944523599231f98e70e283e9a4917f59cbadd359af8c65e1141b",
+            "validUntil": 1796256900000,
+            "from": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a"
+          },
+          "tempPgpFpr": "ad8fdb96eb17c8eabbbf21c83ebc8623b5ff7be7",
+          "tempPgpArmor": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nxjMEaxCSKhYJKwYBBAHaRw8BAQdASTXvR5duaf/8+Etiws7Uc2MwfoDQDPcE\nCcZ87jvl+GTND1Y0IGN2IFRFU1QgT05MWcLAEwQTFgoAhQWCaxCSKgMLCQcJ\nED68hiO1/3vnRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5v\ncmeSGWHkC9gtNLHOqxeSTVDx4IrZVoS8sDDeGFQMSDOAHwUVCggODAQWAAIB\nAhkBApsDAh4BFiEErY/blusXyOq7vyHIPryGI7X/e+cAAENtAQCjjRlvFKyQ\nTjSs6MVP6Q0Fs468yzdYLRwdgdhs7GXIpQD5Adil2fG+wOR/OFGrHnivoTML\n8BDrYJ9XDWiy2JWxbQzOOARrEJIqEgorBgEEAZdVAQUBAQdANSdM6RZxrSiM\nA/2SgzLRBX32KqnmvdOFF0kNeZ3aKGsDAQgHwr4EGBYKAHAFgmsQkioJED68\nhiO1/3vnRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5vcmdw\nGbyKpqjJhn4GWp2gkd7LZ+RZ2ho/UJWAtpiAgmagpgKbDBYhBK2P25brF8jq\nu78hyD68hiO1/3vnAABS3gD/cRgqF28w+DgrUNADij1lN25C9jTMRo4YSTbY\nHDtToh4BAMFi3qXMTdw3LPF/+szl0U5hgyWcsRoDBWXdpgUcfHcO\n=fjL/\n-----END PGP PUBLIC KEY BLOCK-----\n",
+          "key": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+          "sid": "11111111111111111111111111111111"
+        },
+        "cV": {
+          "temp": "0x7564105e977516c53be337314c7e53838967bdac",
+          "wk": "BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY=",
+          "auth": {
+            "sig": "0xda89a99b3b729303a866f37a6ed84547868ccafb26b710ff80c505a1e5a7beec30c43c736a3b936dec3ae0de1f29dfc555ba26279fc2463a33b3cee039ea5a491c",
+            "validUntil": 1796256900000,
+            "from": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a"
+          },
+          "tempPgpFpr": "d7ffac44c1e933b6bf9bde06fd752fa828ed48a3",
+          "tempPgpArmor": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nxjMEaxCSKhYJKwYBBAHaRw8BAQdAI5ufGJ/qNDawkesshg29d/XJOvA6dTQh\nMvAIi9xsWaXND1Y0IGNWIFRFU1QgT05MWcLAEwQTFgoAhQWCaxCSKgMLCQcJ\nEP11L6go7UijRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5v\ncmfl/Ctn8pcTDjysyrJ3D08ao9p4KztViPI80bDn5HeF4QUVCggODAQWAAIB\nAhkBApsDAh4BFiEE1/+sRMHpM7a/m94G/XUvqCjtSKMAACIqAQCoSDCjSJ0H\n0BAI9M3JTbNbErDkCRMgm2OeECmDRyXW5gD/VpSh/DDmIy+jmI9RX9zQ2TEs\njyfbiKU3JWCnez/x+A7OOARrEJIqEgorBgEEAZdVAQUBAQdAYoguO5DBXv3l\nAmfnNWK3CtSXhNoy11QEmQHtuARQ/i8DAQgHwr4EGBYKAHAFgmsQkioJEP11\nL6go7UijRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5vcmdL\nr8NGJfpTv0dA2TOGE1cIbMOQdJ6Z1S/UG+kxPOfD5QKbDBYhBNf/rETB6TO2\nv5veBv11L6go7UijAACWMAEAm28cg3L5QICKnqCksxzGpgsbDEdcoI0283De\nXT/bvDABAPLtOUKgVTy/6cXKRk1GYpIlNbt03mNRY87ZlA9Z5DQI\n=Ctrc\n-----END PGP PUBLIC KEY BLOCK-----\n",
+          "key": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=",
+          "sid": "22222222222222222222222222222222"
+        },
+        "proto": 4,
+        "from": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a",
+        "to": "0x1563915e194d8cfba1943570603f7606a3115508",
+        "timestamp": 1796256000000
+      },
+      "expect": "reject",
+      "failureCode": "signature",
+      "id": "reject_accept_signer_not_callee",
+      "outerFrom": "0x1563915e194d8cfba1943570603f7606a3115508",
+      "layer": "host_accept",
+      "accept": {
+        "callId": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "cV_pay": {
+          "sig": "0xea4749b8bb2f65fb203952bc85b22d4ef297b8a734129289218eb0079f147bd368e0450c3130217342273c7a37893b2eb55b162153e2861c6e55619a82bff2f11c",
+          "temp": "0x7564105e977516c53be337314c7e53838967bdac",
+          "notAfter": 1796256900,
+          "role": "cV",
+          "maxBytes": 0,
+          "maxSeconds": 0
+        },
+        "cv_pay": {
+          "sig": "0xaf308ba3d145e1b065892f3611b0b17bcb2e4d3d73d04e0ad9c110ab928c283c55277f9e77ac848b3158da0ec2af1d72f0f2e6990630334ab723ea2adc8f06231b",
+          "temp": "0x5cbdd86a2fa8dc4bddd8a8f69dba48572eec07fb",
+          "notAfter": 1796256900,
+          "role": "cv",
+          "maxBytes": 0,
+          "maxSeconds": 0
+        },
+        "sessionId": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "type": "voice_call_accept_v1",
+        "expiresAt": 1796256900000,
+        "sig": "0x3ce835d3cb6e635ca4d746644c41120eeae31817fbf14f4e83cb15f361201da163f1ccaa8e7d1abddaf83cb8cba52f9b57e32a711c6e6758c605f27f6b5fe8161c",
+        "createdAt": 1796256001000,
+        "ev": {
+          "temp": "0xe1fae9b4fab2f5726677ecfa912d96b0b683e6a9",
+          "wk": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=",
+          "auth": {
+            "sig": "0xd78491cb961cc2ca597ed8b50e629f1f1f96ef7cbd83c78b264c2aa0c4af59463904c50d42175650ed802a8fc065a23a01e41bbbb68f1cef431d4bef419f0b531b",
+            "validUntil": 1796256900000,
+            "from": "0x1563915e194d8cfba1943570603f7606a3115508"
+          },
+          "tempPgpFpr": "1d119a3e277e21ea4dd2c603a6c80f466636e6ab",
+          "relay": "TESTRELAY3",
+          "tempPgpArmor": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nxjMEaxCSKhYJKwYBBAHaRw8BAQdAtGHS6o99to0wZ51p9sBfL4lSIpsSRa8d\ngH0ujmwyNiXND1Y0IGV2IFRFU1QgT05MWcLAEwQTFgoAhQWCaxCSKgMLCQcJ\nEKbID0ZmNuarRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5v\ncmeD266J724Tu+u24YVpgksA9l9nHR4VtL2hYaoseZpyYAUVCggODAQWAAIB\nAhkBApsDAh4BFiEEHRGaPid+IepN0sYDpsgPRmY25qsAAHgfAQC8Fx1pERyi\ngnrW6PDCBnsZZLbTP3QGaD6cR4hsNHg3IgEA1StYEyrABUQ7THeuHx0moSM9\ndTYveknyK0dJudFVggrOOARrEJIqEgorBgEEAZdVAQUBAQdALKNo1syUxL4W\nnP+SlWavAfMStfeXQje6ONx9/4Ao4QsDAQgHwr4EGBYKAHAFgmsQkioJEKbI\nD0ZmNuarRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5vcmfE\nGTwlgsRRXHcCrOaBupzixEN0wSb6im6AiWQDxLHr5wKbDBYhBB0Rmj4nfiHq\nTdLGA6bID0ZmNuarAABUXAEA1gS4FoWf96R+1EcmyZo+8EehEmwP1lzXP8HP\nfUPhBsYBAMLtp2VLC94reByOwYIIz7VE0qQZdhO10GqZjkp/6bIJ\n=74Mr\n-----END PGP PUBLIC KEY BLOCK-----\n",
+          "key": "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM=",
+          "sid": "33333333333333333333333333333333"
+        },
+        "eV": {
+          "temp": "0xdb2430b4e9ac14be6554d3942822be74811a1af9",
+          "wk": "CAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg=",
+          "auth": {
+            "sig": "0x790c44f1ed828949fa9a1c5b7b189cff8f8ce0cd3f966e16adff00def5b888c224b21c5a12d8ad7b26cafacf26e59539a1b9317ac1168e8d9ab55ee16548dfea1b",
+            "validUntil": 1796256900000,
+            "from": "0x1563915e194d8cfba1943570603f7606a3115508"
+          },
+          "tempPgpFpr": "507c75720f82862d061172cea01e3ce329571517",
+          "relay": "TESTRELAY4",
+          "tempPgpArmor": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nxjMEaxCSKhYJKwYBBAHaRw8BAQdADzDqdf6gi7N1IsfLgddZIIVVlnakqS07\nbfoxbo7eFJjND1Y0IGVWIFRFU1QgT05MWcLAEwQTFgoAhQWCaxCSKgMLCQcJ\nEKAePOMpVxUXRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5v\ncmeIikbfmXpZ7fhNI6PsnJIQho5v/SbYTWwKrZ/c6u9j6AUVCggODAQWAAIB\nAhkBApsDAh4BFiEEUHx1cg+Chi0GEXLOoB484ylXFRcAAN8VAP9yUKL8plyN\nJfEkYto26p6D4cE9HTqSnhIRLuJfW3g0VAD+JVUwbykj6JkvGqDs3+VEKw3L\n4MWzC/xdRLIRGSzf0gfOOARrEJIqEgorBgEEAZdVAQUBAQdATSCu+KPrifbF\n7QTt2Y/rWIhM3+713EF6bbM7Q9vPOHgDAQgHwr4EGBYKAHAFgmsQkioJEKAe\nPOMpVxUXRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5vcmdn\nWeIhCV847JtbiXbaBeZSRnsFOdfGomQb06OYLVHFfQKbDBYhBFB8dXIPgoYt\nBhFyzqAePOMpVxUXAAC4LAD/RPxN92ETmkiVE5Vb+A5rNk8tS93vJHAQ3GKf\nmEAlWVABAMVu7bcCHFv+k2hA1YNWJ3iMJoGOJalTTcRNoGrlxRcL\n=Kf2L\n-----END PGP PUBLIC KEY BLOCK-----\n",
+          "key": "BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ=",
+          "sid": "44444444444444444444444444444444"
+        },
+        "proto": 4,
+        "eV_pay": {
+          "sig": "0x0e499b5763db617a114988093159e22e398748319dea35fd9168b8cc3cb209fb0083fd3fbaaa55832672b8e0f2f0012d2ca8b0186e9c43d9848ad64d3c0a15821c",
+          "temp": "0xdb2430b4e9ac14be6554d3942822be74811a1af9",
+          "notAfter": 1796256900,
+          "role": "eV",
+          "maxBytes": 0,
+          "maxSeconds": 0
+        },
+        "from": "0x1563915e194d8cfba1943570603f7606a3115508",
+        "to": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a",
+        "ev_pay": {
+          "sig": "0x89aed4c61c4adbe8f8ffbc101038f66cb6534005fa3123f071b4129b0356fc9f4bd030c8c439f6fb44e7bc4895e0bf5fe6a09881e4cd1f0c7754c3d06e22b7741c",
+          "temp": "0xe1fae9b4fab2f5726677ecfa912d96b0b683e6a9",
+          "notAfter": 1796256900,
+          "role": "ev",
+          "maxBytes": 0,
+          "maxSeconds": 0
+        }
+      }
+    },
+    {
+      "offer": {
+        "callId": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "sessionId": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "type": "voice_call_offer_v1",
+        "expiresAt": 1796256900000,
+        "sig": "0x6f4b849460202290b4ff1d0276e0f5cd570d4c5464fca23fa5e56476ce7373da37b8008996a5f5f5da3d97ccd1d774744a1a8b3e7ad6514ecf2bfe7e45221c211c",
+        "codec": "opus",
+        "createdAt": 1796256000000,
+        "cv": {
+          "temp": "0x5cbdd86a2fa8dc4bddd8a8f69dba48572eec07fb",
+          "wk": "BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU=",
+          "auth": {
+            "sig": "0x136b1d24f70854a7e3176eb8af048a3717f8b5dd37915642c08c6c1da669bd98503e0e569e75a9944523599231f98e70e283e9a4917f59cbadd359af8c65e1141b",
+            "validUntil": 1796256900000,
+            "from": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a"
+          },
+          "tempPgpFpr": "ad8fdb96eb17c8eabbbf21c83ebc8623b5ff7be7",
+          "tempPgpArmor": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nxjMEaxCSKhYJKwYBBAHaRw8BAQdASTXvR5duaf/8+Etiws7Uc2MwfoDQDPcE\nCcZ87jvl+GTND1Y0IGN2IFRFU1QgT05MWcLAEwQTFgoAhQWCaxCSKgMLCQcJ\nED68hiO1/3vnRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5v\ncmeSGWHkC9gtNLHOqxeSTVDx4IrZVoS8sDDeGFQMSDOAHwUVCggODAQWAAIB\nAhkBApsDAh4BFiEErY/blusXyOq7vyHIPryGI7X/e+cAAENtAQCjjRlvFKyQ\nTjSs6MVP6Q0Fs468yzdYLRwdgdhs7GXIpQD5Adil2fG+wOR/OFGrHnivoTML\n8BDrYJ9XDWiy2JWxbQzOOARrEJIqEgorBgEEAZdVAQUBAQdANSdM6RZxrSiM\nA/2SgzLRBX32KqnmvdOFF0kNeZ3aKGsDAQgHwr4EGBYKAHAFgmsQkioJED68\nhiO1/3vnRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5vcmdw\nGbyKpqjJhn4GWp2gkd7LZ+RZ2ho/UJWAtpiAgmagpgKbDBYhBK2P25brF8jq\nu78hyD68hiO1/3vnAABS3gD/cRgqF28w+DgrUNADij1lN25C9jTMRo4YSTbY\nHDtToh4BAMFi3qXMTdw3LPF/+szl0U5hgyWcsRoDBWXdpgUcfHcO\n=fjL/\n-----END PGP PUBLIC KEY BLOCK-----\n",
+          "key": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+          "sid": "11111111111111111111111111111111"
+        },
+        "cV": {
+          "temp": "0x7564105e977516c53be337314c7e53838967bdac",
+          "wk": "BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY=",
+          "auth": {
+            "sig": "0xda89a99b3b729303a866f37a6ed84547868ccafb26b710ff80c505a1e5a7beec30c43c736a3b936dec3ae0de1f29dfc555ba26279fc2463a33b3cee039ea5a491c",
+            "validUntil": 1796256900000,
+            "from": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a"
+          },
+          "tempPgpFpr": "d7ffac44c1e933b6bf9bde06fd752fa828ed48a3",
+          "tempPgpArmor": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nxjMEaxCSKhYJKwYBBAHaRw8BAQdAI5ufGJ/qNDawkesshg29d/XJOvA6dTQh\nMvAIi9xsWaXND1Y0IGNWIFRFU1QgT05MWcLAEwQTFgoAhQWCaxCSKgMLCQcJ\nEP11L6go7UijRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5v\ncmfl/Ctn8pcTDjysyrJ3D08ao9p4KztViPI80bDn5HeF4QUVCggODAQWAAIB\nAhkBApsDAh4BFiEE1/+sRMHpM7a/m94G/XUvqCjtSKMAACIqAQCoSDCjSJ0H\n0BAI9M3JTbNbErDkCRMgm2OeECmDRyXW5gD/VpSh/DDmIy+jmI9RX9zQ2TEs\njyfbiKU3JWCnez/x+A7OOARrEJIqEgorBgEEAZdVAQUBAQdAYoguO5DBXv3l\nAmfnNWK3CtSXhNoy11QEmQHtuARQ/i8DAQgHwr4EGBYKAHAFgmsQkioJEP11\nL6go7UijRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5vcmdL\nr8NGJfpTv0dA2TOGE1cIbMOQdJ6Z1S/UG+kxPOfD5QKbDBYhBNf/rETB6TO2\nv5veBv11L6go7UijAACWMAEAm28cg3L5QICKnqCksxzGpgsbDEdcoI0283De\nXT/bvDABAPLtOUKgVTy/6cXKRk1GYpIlNbt03mNRY87ZlA9Z5DQI\n=Ctrc\n-----END PGP PUBLIC KEY BLOCK-----\n",
+          "key": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=",
+          "sid": "22222222222222222222222222222222"
+        },
+        "proto": 4,
+        "from": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a",
+        "to": "0x1563915e194d8cfba1943570603f7606a3115508",
+        "timestamp": 1796256000000
+      },
+      "expect": "reject",
+      "failureCode": "recipient",
+      "id": "reject_accept_to_not_local",
+      "outerFrom": "0x1563915e194d8cfba1943570603f7606a3115508",
+      "layer": "sdk_inbound",
+      "accept": {
+        "callId": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "cV_pay": {
+          "sig": "0xea4749b8bb2f65fb203952bc85b22d4ef297b8a734129289218eb0079f147bd368e0450c3130217342273c7a37893b2eb55b162153e2861c6e55619a82bff2f11c",
+          "temp": "0x7564105e977516c53be337314c7e53838967bdac",
+          "notAfter": 1796256900,
+          "role": "cV",
+          "maxBytes": 0,
+          "maxSeconds": 0
+        },
+        "cv_pay": {
+          "sig": "0xaf308ba3d145e1b065892f3611b0b17bcb2e4d3d73d04e0ad9c110ab928c283c55277f9e77ac848b3158da0ec2af1d72f0f2e6990630334ab723ea2adc8f06231b",
+          "temp": "0x5cbdd86a2fa8dc4bddd8a8f69dba48572eec07fb",
+          "notAfter": 1796256900,
+          "role": "cv",
+          "maxBytes": 0,
+          "maxSeconds": 0
+        },
+        "sessionId": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "type": "voice_call_accept_v1",
+        "expiresAt": 1796256900000,
+        "sig": "0xea0c0630d9bfea7b4b0d01aaa3250ce9411adacf1d3e96ea82af147f8abdc7b87f43fc37427d1fb0d127dd8c28a86a40596a7bba32f299479ba1f7e8b51f85011c",
+        "createdAt": 1796256001000,
+        "ev": {
+          "temp": "0xe1fae9b4fab2f5726677ecfa912d96b0b683e6a9",
+          "wk": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=",
+          "auth": {
+            "sig": "0xd78491cb961cc2ca597ed8b50e629f1f1f96ef7cbd83c78b264c2aa0c4af59463904c50d42175650ed802a8fc065a23a01e41bbbb68f1cef431d4bef419f0b531b",
+            "validUntil": 1796256900000,
+            "from": "0x1563915e194d8cfba1943570603f7606a3115508"
+          },
+          "tempPgpFpr": "1d119a3e277e21ea4dd2c603a6c80f466636e6ab",
+          "relay": "TESTRELAY3",
+          "tempPgpArmor": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nxjMEaxCSKhYJKwYBBAHaRw8BAQdAtGHS6o99to0wZ51p9sBfL4lSIpsSRa8d\ngH0ujmwyNiXND1Y0IGV2IFRFU1QgT05MWcLAEwQTFgoAhQWCaxCSKgMLCQcJ\nEKbID0ZmNuarRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5v\ncmeD266J724Tu+u24YVpgksA9l9nHR4VtL2hYaoseZpyYAUVCggODAQWAAIB\nAhkBApsDAh4BFiEEHRGaPid+IepN0sYDpsgPRmY25qsAAHgfAQC8Fx1pERyi\ngnrW6PDCBnsZZLbTP3QGaD6cR4hsNHg3IgEA1StYEyrABUQ7THeuHx0moSM9\ndTYveknyK0dJudFVggrOOARrEJIqEgorBgEEAZdVAQUBAQdALKNo1syUxL4W\nnP+SlWavAfMStfeXQje6ONx9/4Ao4QsDAQgHwr4EGBYKAHAFgmsQkioJEKbI\nD0ZmNuarRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5vcmfE\nGTwlgsRRXHcCrOaBupzixEN0wSb6im6AiWQDxLHr5wKbDBYhBB0Rmj4nfiHq\nTdLGA6bID0ZmNuarAABUXAEA1gS4FoWf96R+1EcmyZo+8EehEmwP1lzXP8HP\nfUPhBsYBAMLtp2VLC94reByOwYIIz7VE0qQZdhO10GqZjkp/6bIJ\n=74Mr\n-----END PGP PUBLIC KEY BLOCK-----\n",
+          "key": "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM=",
+          "sid": "33333333333333333333333333333333"
+        },
+        "eV": {
+          "temp": "0xdb2430b4e9ac14be6554d3942822be74811a1af9",
+          "wk": "CAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg=",
+          "auth": {
+            "sig": "0x790c44f1ed828949fa9a1c5b7b189cff8f8ce0cd3f966e16adff00def5b888c224b21c5a12d8ad7b26cafacf26e59539a1b9317ac1168e8d9ab55ee16548dfea1b",
+            "validUntil": 1796256900000,
+            "from": "0x1563915e194d8cfba1943570603f7606a3115508"
+          },
+          "tempPgpFpr": "507c75720f82862d061172cea01e3ce329571517",
+          "relay": "TESTRELAY4",
+          "tempPgpArmor": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nxjMEaxCSKhYJKwYBBAHaRw8BAQdADzDqdf6gi7N1IsfLgddZIIVVlnakqS07\nbfoxbo7eFJjND1Y0IGVWIFRFU1QgT05MWcLAEwQTFgoAhQWCaxCSKgMLCQcJ\nEKAePOMpVxUXRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5v\ncmeIikbfmXpZ7fhNI6PsnJIQho5v/SbYTWwKrZ/c6u9j6AUVCggODAQWAAIB\nAhkBApsDAh4BFiEEUHx1cg+Chi0GEXLOoB484ylXFRcAAN8VAP9yUKL8plyN\nJfEkYto26p6D4cE9HTqSnhIRLuJfW3g0VAD+JVUwbykj6JkvGqDs3+VEKw3L\n4MWzC/xdRLIRGSzf0gfOOARrEJIqEgorBgEEAZdVAQUBAQdATSCu+KPrifbF\n7QTt2Y/rWIhM3+713EF6bbM7Q9vPOHgDAQgHwr4EGBYKAHAFgmsQkioJEKAe\nPOMpVxUXRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5vcmdn\nWeIhCV847JtbiXbaBeZSRnsFOdfGomQb06OYLVHFfQKbDBYhBFB8dXIPgoYt\nBhFyzqAePOMpVxUXAAC4LAD/RPxN92ETmkiVE5Vb+A5rNk8tS93vJHAQ3GKf\nmEAlWVABAMVu7bcCHFv+k2hA1YNWJ3iMJoGOJalTTcRNoGrlxRcL\n=Kf2L\n-----END PGP PUBLIC KEY BLOCK-----\n",
+          "key": "BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ=",
+          "sid": "44444444444444444444444444444444"
+        },
+        "proto": 4,
+        "eV_pay": {
+          "sig": "0x0e499b5763db617a114988093159e22e398748319dea35fd9168b8cc3cb209fb0083fd3fbaaa55832672b8e0f2f0012d2ca8b0186e9c43d9848ad64d3c0a15821c",
+          "temp": "0xdb2430b4e9ac14be6554d3942822be74811a1af9",
+          "notAfter": 1796256900,
+          "role": "eV",
+          "maxBytes": 0,
+          "maxSeconds": 0
+        },
+        "from": "0x1563915e194d8cfba1943570603f7606a3115508",
+        "to": "0x1563915e194d8cfba1943570603f7606a3115508",
+        "ev_pay": {
+          "sig": "0x89aed4c61c4adbe8f8ffbc101038f66cb6534005fa3123f071b4129b0356fc9f4bd030c8c439f6fb44e7bc4895e0bf5fe6a09881e4cd1f0c7754c3d06e22b7741c",
+          "temp": "0xe1fae9b4fab2f5726677ecfa912d96b0b683e6a9",
+          "notAfter": 1796256900,
+          "role": "ev",
+          "maxBytes": 0,
+          "maxSeconds": 0
+        }
+      }
+    },
+    {
+      "offer": {
+        "callId": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "sessionId": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "type": "voice_call_offer_v1",
+        "expiresAt": 1796256900000,
+        "sig": "0x6f4b849460202290b4ff1d0276e0f5cd570d4c5464fca23fa5e56476ce7373da37b8008996a5f5f5da3d97ccd1d774744a1a8b3e7ad6514ecf2bfe7e45221c211c",
+        "codec": "opus",
+        "createdAt": 1796256000000,
+        "cv": {
+          "temp": "0x5cbdd86a2fa8dc4bddd8a8f69dba48572eec07fb",
+          "wk": "BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU=",
+          "auth": {
+            "sig": "0x136b1d24f70854a7e3176eb8af048a3717f8b5dd37915642c08c6c1da669bd98503e0e569e75a9944523599231f98e70e283e9a4917f59cbadd359af8c65e1141b",
+            "validUntil": 1796256900000,
+            "from": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a"
+          },
+          "tempPgpFpr": "ad8fdb96eb17c8eabbbf21c83ebc8623b5ff7be7",
+          "tempPgpArmor": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nxjMEaxCSKhYJKwYBBAHaRw8BAQdASTXvR5duaf/8+Etiws7Uc2MwfoDQDPcE\nCcZ87jvl+GTND1Y0IGN2IFRFU1QgT05MWcLAEwQTFgoAhQWCaxCSKgMLCQcJ\nED68hiO1/3vnRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5v\ncmeSGWHkC9gtNLHOqxeSTVDx4IrZVoS8sDDeGFQMSDOAHwUVCggODAQWAAIB\nAhkBApsDAh4BFiEErY/blusXyOq7vyHIPryGI7X/e+cAAENtAQCjjRlvFKyQ\nTjSs6MVP6Q0Fs468yzdYLRwdgdhs7GXIpQD5Adil2fG+wOR/OFGrHnivoTML\n8BDrYJ9XDWiy2JWxbQzOOARrEJIqEgorBgEEAZdVAQUBAQdANSdM6RZxrSiM\nA/2SgzLRBX32KqnmvdOFF0kNeZ3aKGsDAQgHwr4EGBYKAHAFgmsQkioJED68\nhiO1/3vnRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5vcmdw\nGbyKpqjJhn4GWp2gkd7LZ+RZ2ho/UJWAtpiAgmagpgKbDBYhBK2P25brF8jq\nu78hyD68hiO1/3vnAABS3gD/cRgqF28w+DgrUNADij1lN25C9jTMRo4YSTbY\nHDtToh4BAMFi3qXMTdw3LPF/+szl0U5hgyWcsRoDBWXdpgUcfHcO\n=fjL/\n-----END PGP PUBLIC KEY BLOCK-----\n",
+          "key": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+          "sid": "11111111111111111111111111111111"
+        },
+        "cV": {
+          "temp": "0x7564105e977516c53be337314c7e53838967bdac",
+          "wk": "BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY=",
+          "auth": {
+            "sig": "0xda89a99b3b729303a866f37a6ed84547868ccafb26b710ff80c505a1e5a7beec30c43c736a3b936dec3ae0de1f29dfc555ba26279fc2463a33b3cee039ea5a491c",
+            "validUntil": 1796256900000,
+            "from": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a"
+          },
+          "tempPgpFpr": "d7ffac44c1e933b6bf9bde06fd752fa828ed48a3",
+          "tempPgpArmor": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nxjMEaxCSKhYJKwYBBAHaRw8BAQdAI5ufGJ/qNDawkesshg29d/XJOvA6dTQh\nMvAIi9xsWaXND1Y0IGNWIFRFU1QgT05MWcLAEwQTFgoAhQWCaxCSKgMLCQcJ\nEP11L6go7UijRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5v\ncmfl/Ctn8pcTDjysyrJ3D08ao9p4KztViPI80bDn5HeF4QUVCggODAQWAAIB\nAhkBApsDAh4BFiEE1/+sRMHpM7a/m94G/XUvqCjtSKMAACIqAQCoSDCjSJ0H\n0BAI9M3JTbNbErDkCRMgm2OeECmDRyXW5gD/VpSh/DDmIy+jmI9RX9zQ2TEs\njyfbiKU3JWCnez/x+A7OOARrEJIqEgorBgEEAZdVAQUBAQdAYoguO5DBXv3l\nAmfnNWK3CtSXhNoy11QEmQHtuARQ/i8DAQgHwr4EGBYKAHAFgmsQkioJEP11\nL6go7UijRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5vcmdL\nr8NGJfpTv0dA2TOGE1cIbMOQdJ6Z1S/UG+kxPOfD5QKbDBYhBNf/rETB6TO2\nv5veBv11L6go7UijAACWMAEAm28cg3L5QICKnqCksxzGpgsbDEdcoI0283De\nXT/bvDABAPLtOUKgVTy/6cXKRk1GYpIlNbt03mNRY87ZlA9Z5DQI\n=Ctrc\n-----END PGP PUBLIC KEY BLOCK-----\n",
+          "key": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=",
+          "sid": "22222222222222222222222222222222"
+        },
+        "proto": 4,
+        "from": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a",
+        "to": "0x1563915e194d8cfba1943570603f7606a3115508",
+        "timestamp": 1796256000000
+      },
+      "expect": "reject",
+      "failureCode": "time",
+      "id": "reject_accept_expired",
+      "outerFrom": "0x1563915e194d8cfba1943570603f7606a3115508",
+      "layer": "sdk_inbound",
+      "accept": {
+        "callId": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "cV_pay": {
+          "sig": "0xea4749b8bb2f65fb203952bc85b22d4ef297b8a734129289218eb0079f147bd368e0450c3130217342273c7a37893b2eb55b162153e2861c6e55619a82bff2f11c",
+          "temp": "0x7564105e977516c53be337314c7e53838967bdac",
+          "notAfter": 1796256900,
+          "role": "cV",
+          "maxBytes": 0,
+          "maxSeconds": 0
+        },
+        "cv_pay": {
+          "sig": "0xaf308ba3d145e1b065892f3611b0b17bcb2e4d3d73d04e0ad9c110ab928c283c55277f9e77ac848b3158da0ec2af1d72f0f2e6990630334ab723ea2adc8f06231b",
+          "temp": "0x5cbdd86a2fa8dc4bddd8a8f69dba48572eec07fb",
+          "notAfter": 1796256900,
+          "role": "cv",
+          "maxBytes": 0,
+          "maxSeconds": 0
+        },
+        "sessionId": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "type": "voice_call_accept_v1",
+        "expiresAt": 1796256000999,
+        "sig": "0x706eca006cd99faf4e6ae3ffae9c4657266f9351defd84ff2c5ea18676185f6153767ab50db8a8de98d0519264cfd16d022b9631b7f756d64e06b7afb7175d461c",
+        "createdAt": 1796256000000,
+        "ev": {
+          "temp": "0xe1fae9b4fab2f5726677ecfa912d96b0b683e6a9",
+          "wk": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=",
+          "auth": {
+            "sig": "0xd78491cb961cc2ca597ed8b50e629f1f1f96ef7cbd83c78b264c2aa0c4af59463904c50d42175650ed802a8fc065a23a01e41bbbb68f1cef431d4bef419f0b531b",
+            "validUntil": 1796256900000,
+            "from": "0x1563915e194d8cfba1943570603f7606a3115508"
+          },
+          "tempPgpFpr": "1d119a3e277e21ea4dd2c603a6c80f466636e6ab",
+          "relay": "TESTRELAY3",
+          "tempPgpArmor": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nxjMEaxCSKhYJKwYBBAHaRw8BAQdAtGHS6o99to0wZ51p9sBfL4lSIpsSRa8d\ngH0ujmwyNiXND1Y0IGV2IFRFU1QgT05MWcLAEwQTFgoAhQWCaxCSKgMLCQcJ\nEKbID0ZmNuarRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5v\ncmeD266J724Tu+u24YVpgksA9l9nHR4VtL2hYaoseZpyYAUVCggODAQWAAIB\nAhkBApsDAh4BFiEEHRGaPid+IepN0sYDpsgPRmY25qsAAHgfAQC8Fx1pERyi\ngnrW6PDCBnsZZLbTP3QGaD6cR4hsNHg3IgEA1StYEyrABUQ7THeuHx0moSM9\ndTYveknyK0dJudFVggrOOARrEJIqEgorBgEEAZdVAQUBAQdALKNo1syUxL4W\nnP+SlWavAfMStfeXQje6ONx9/4Ao4QsDAQgHwr4EGBYKAHAFgmsQkioJEKbI\nD0ZmNuarRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5vcmfE\nGTwlgsRRXHcCrOaBupzixEN0wSb6im6AiWQDxLHr5wKbDBYhBB0Rmj4nfiHq\nTdLGA6bID0ZmNuarAABUXAEA1gS4FoWf96R+1EcmyZo+8EehEmwP1lzXP8HP\nfUPhBsYBAMLtp2VLC94reByOwYIIz7VE0qQZdhO10GqZjkp/6bIJ\n=74Mr\n-----END PGP PUBLIC KEY BLOCK-----\n",
+          "key": "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM=",
+          "sid": "33333333333333333333333333333333"
+        },
+        "eV": {
+          "temp": "0xdb2430b4e9ac14be6554d3942822be74811a1af9",
+          "wk": "CAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg=",
+          "auth": {
+            "sig": "0x790c44f1ed828949fa9a1c5b7b189cff8f8ce0cd3f966e16adff00def5b888c224b21c5a12d8ad7b26cafacf26e59539a1b9317ac1168e8d9ab55ee16548dfea1b",
+            "validUntil": 1796256900000,
+            "from": "0x1563915e194d8cfba1943570603f7606a3115508"
+          },
+          "tempPgpFpr": "507c75720f82862d061172cea01e3ce329571517",
+          "relay": "TESTRELAY4",
+          "tempPgpArmor": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nxjMEaxCSKhYJKwYBBAHaRw8BAQdADzDqdf6gi7N1IsfLgddZIIVVlnakqS07\nbfoxbo7eFJjND1Y0IGVWIFRFU1QgT05MWcLAEwQTFgoAhQWCaxCSKgMLCQcJ\nEKAePOMpVxUXRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5v\ncmeIikbfmXpZ7fhNI6PsnJIQho5v/SbYTWwKrZ/c6u9j6AUVCggODAQWAAIB\nAhkBApsDAh4BFiEEUHx1cg+Chi0GEXLOoB484ylXFRcAAN8VAP9yUKL8plyN\nJfEkYto26p6D4cE9HTqSnhIRLuJfW3g0VAD+JVUwbykj6JkvGqDs3+VEKw3L\n4MWzC/xdRLIRGSzf0gfOOARrEJIqEgorBgEEAZdVAQUBAQdATSCu+KPrifbF\n7QTt2Y/rWIhM3+713EF6bbM7Q9vPOHgDAQgHwr4EGBYKAHAFgmsQkioJEKAe\nPOMpVxUXRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5vcmdn\nWeIhCV847JtbiXbaBeZSRnsFOdfGomQb06OYLVHFfQKbDBYhBFB8dXIPgoYt\nBhFyzqAePOMpVxUXAAC4LAD/RPxN92ETmkiVE5Vb+A5rNk8tS93vJHAQ3GKf\nmEAlWVABAMVu7bcCHFv+k2hA1YNWJ3iMJoGOJalTTcRNoGrlxRcL\n=Kf2L\n-----END PGP PUBLIC KEY BLOCK-----\n",
+          "key": "BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ=",
+          "sid": "44444444444444444444444444444444"
+        },
+        "proto": 4,
+        "eV_pay": {
+          "sig": "0x0e499b5763db617a114988093159e22e398748319dea35fd9168b8cc3cb209fb0083fd3fbaaa55832672b8e0f2f0012d2ca8b0186e9c43d9848ad64d3c0a15821c",
+          "temp": "0xdb2430b4e9ac14be6554d3942822be74811a1af9",
+          "notAfter": 1796256900,
+          "role": "eV",
+          "maxBytes": 0,
+          "maxSeconds": 0
+        },
+        "from": "0x1563915e194d8cfba1943570603f7606a3115508",
+        "to": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a",
+        "ev_pay": {
+          "sig": "0x89aed4c61c4adbe8f8ffbc101038f66cb6534005fa3123f071b4129b0356fc9f4bd030c8c439f6fb44e7bc4895e0bf5fe6a09881e4cd1f0c7754c3d06e22b7741c",
+          "temp": "0xe1fae9b4fab2f5726677ecfa912d96b0b683e6a9",
+          "notAfter": 1796256900,
+          "role": "ev",
+          "maxBytes": 0,
+          "maxSeconds": 0
+        }
+      }
+    },
+    {
+      "offer": {
+        "callId": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "sessionId": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "type": "voice_call_offer_v1",
+        "expiresAt": 1796256900000,
+        "sig": "0x6f4b849460202290b4ff1d0276e0f5cd570d4c5464fca23fa5e56476ce7373da37b8008996a5f5f5da3d97ccd1d774744a1a8b3e7ad6514ecf2bfe7e45221c211c",
+        "codec": "opus",
+        "createdAt": 1796256000000,
+        "cv": {
+          "temp": "0x5cbdd86a2fa8dc4bddd8a8f69dba48572eec07fb",
+          "wk": "BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU=",
+          "auth": {
+            "sig": "0x136b1d24f70854a7e3176eb8af048a3717f8b5dd37915642c08c6c1da669bd98503e0e569e75a9944523599231f98e70e283e9a4917f59cbadd359af8c65e1141b",
+            "validUntil": 1796256900000,
+            "from": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a"
+          },
+          "tempPgpFpr": "ad8fdb96eb17c8eabbbf21c83ebc8623b5ff7be7",
+          "tempPgpArmor": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nxjMEaxCSKhYJKwYBBAHaRw8BAQdASTXvR5duaf/8+Etiws7Uc2MwfoDQDPcE\nCcZ87jvl+GTND1Y0IGN2IFRFU1QgT05MWcLAEwQTFgoAhQWCaxCSKgMLCQcJ\nED68hiO1/3vnRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5v\ncmeSGWHkC9gtNLHOqxeSTVDx4IrZVoS8sDDeGFQMSDOAHwUVCggODAQWAAIB\nAhkBApsDAh4BFiEErY/blusXyOq7vyHIPryGI7X/e+cAAENtAQCjjRlvFKyQ\nTjSs6MVP6Q0Fs468yzdYLRwdgdhs7GXIpQD5Adil2fG+wOR/OFGrHnivoTML\n8BDrYJ9XDWiy2JWxbQzOOARrEJIqEgorBgEEAZdVAQUBAQdANSdM6RZxrSiM\nA/2SgzLRBX32KqnmvdOFF0kNeZ3aKGsDAQgHwr4EGBYKAHAFgmsQkioJED68\nhiO1/3vnRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5vcmdw\nGbyKpqjJhn4GWp2gkd7LZ+RZ2ho/UJWAtpiAgmagpgKbDBYhBK2P25brF8jq\nu78hyD68hiO1/3vnAABS3gD/cRgqF28w+DgrUNADij1lN25C9jTMRo4YSTbY\nHDtToh4BAMFi3qXMTdw3LPF/+szl0U5hgyWcsRoDBWXdpgUcfHcO\n=fjL/\n-----END PGP PUBLIC KEY BLOCK-----\n",
+          "key": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+          "sid": "11111111111111111111111111111111"
+        },
+        "cV": {
+          "temp": "0x7564105e977516c53be337314c7e53838967bdac",
+          "wk": "BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY=",
+          "auth": {
+            "sig": "0xda89a99b3b729303a866f37a6ed84547868ccafb26b710ff80c505a1e5a7beec30c43c736a3b936dec3ae0de1f29dfc555ba26279fc2463a33b3cee039ea5a491c",
+            "validUntil": 1796256900000,
+            "from": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a"
+          },
+          "tempPgpFpr": "d7ffac44c1e933b6bf9bde06fd752fa828ed48a3",
+          "tempPgpArmor": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nxjMEaxCSKhYJKwYBBAHaRw8BAQdAI5ufGJ/qNDawkesshg29d/XJOvA6dTQh\nMvAIi9xsWaXND1Y0IGNWIFRFU1QgT05MWcLAEwQTFgoAhQWCaxCSKgMLCQcJ\nEP11L6go7UijRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5v\ncmfl/Ctn8pcTDjysyrJ3D08ao9p4KztViPI80bDn5HeF4QUVCggODAQWAAIB\nAhkBApsDAh4BFiEE1/+sRMHpM7a/m94G/XUvqCjtSKMAACIqAQCoSDCjSJ0H\n0BAI9M3JTbNbErDkCRMgm2OeECmDRyXW5gD/VpSh/DDmIy+jmI9RX9zQ2TEs\njyfbiKU3JWCnez/x+A7OOARrEJIqEgorBgEEAZdVAQUBAQdAYoguO5DBXv3l\nAmfnNWK3CtSXhNoy11QEmQHtuARQ/i8DAQgHwr4EGBYKAHAFgmsQkioJEP11\nL6go7UijRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5vcmdL\nr8NGJfpTv0dA2TOGE1cIbMOQdJ6Z1S/UG+kxPOfD5QKbDBYhBNf/rETB6TO2\nv5veBv11L6go7UijAACWMAEAm28cg3L5QICKnqCksxzGpgsbDEdcoI0283De\nXT/bvDABAPLtOUKgVTy/6cXKRk1GYpIlNbt03mNRY87ZlA9Z5DQI\n=Ctrc\n-----END PGP PUBLIC KEY BLOCK-----\n",
+          "key": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=",
+          "sid": "22222222222222222222222222222222"
+        },
+        "proto": 4,
+        "from": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a",
+        "to": "0x1563915e194d8cfba1943570603f7606a3115508",
+        "timestamp": 1796256000000
+      },
+      "expect": "reject",
+      "failureCode": "session",
+      "id": "reject_control_sid_not_this_call",
+      "outerFrom": "0x1563915e194d8cfba1943570603f7606a3115508",
+      "signal": {
+        "callId": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "createdAt": 1796256001000,
+        "reason": "declined",
+        "proto": 4,
+        "from": "0x1563915e194d8cfba1943570603f7606a3115508",
+        "sessionId": "cccccccccccccccccccccccccccccccc",
+        "to": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a",
+        "type": "voice_call_reject_v1",
+        "expiresAt": 1796256900000,
+        "timestamp": 1796256001000
+      },
+      "layer": "sdk_inbound"
+    },
+    {
+      "expect": "reject",
+      "note": "Control frame callId/sessionId never retained in SDK (protocol 5A). Distinct from reject_control_sid_not_this_call which retains offer then mismatches sessionId.",
+      "failureCode": "session",
+      "id": "reject_control_never_retained",
+      "outerFrom": "0x1563915e194d8cfba1943570603f7606a3115508",
+      "signal": {
+        "callId": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "createdAt": 1796256001000,
+        "reason": "declined",
+        "proto": 4,
+        "from": "0x1563915e194d8cfba1943570603f7606a3115508",
+        "sessionId": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "to": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a",
+        "type": "voice_call_reject_v1",
+        "expiresAt": 1796256900000,
+        "timestamp": 1796256001000
+      },
+      "layer": "sdk_inbound"
+    },
+    {
+      "offer": {
+        "callId": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "sessionId": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "type": "voice_call_offer_v1",
+        "expiresAt": 1796256900000,
+        "sig": "0x6f4b849460202290b4ff1d0276e0f5cd570d4c5464fca23fa5e56476ce7373da37b8008996a5f5f5da3d97ccd1d774744a1a8b3e7ad6514ecf2bfe7e45221c211c",
+        "codec": "opus",
+        "createdAt": 1796256000000,
+        "cv": {
+          "temp": "0x5cbdd86a2fa8dc4bddd8a8f69dba48572eec07fb",
+          "wk": "BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU=",
+          "auth": {
+            "sig": "0x136b1d24f70854a7e3176eb8af048a3717f8b5dd37915642c08c6c1da669bd98503e0e569e75a9944523599231f98e70e283e9a4917f59cbadd359af8c65e1141b",
+            "validUntil": 1796256900000,
+            "from": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a"
+          },
+          "tempPgpFpr": "ad8fdb96eb17c8eabbbf21c83ebc8623b5ff7be7",
+          "tempPgpArmor": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nxjMEaxCSKhYJKwYBBAHaRw8BAQdASTXvR5duaf/8+Etiws7Uc2MwfoDQDPcE\nCcZ87jvl+GTND1Y0IGN2IFRFU1QgT05MWcLAEwQTFgoAhQWCaxCSKgMLCQcJ\nED68hiO1/3vnRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5v\ncmeSGWHkC9gtNLHOqxeSTVDx4IrZVoS8sDDeGFQMSDOAHwUVCggODAQWAAIB\nAhkBApsDAh4BFiEErY/blusXyOq7vyHIPryGI7X/e+cAAENtAQCjjRlvFKyQ\nTjSs6MVP6Q0Fs468yzdYLRwdgdhs7GXIpQD5Adil2fG+wOR/OFGrHnivoTML\n8BDrYJ9XDWiy2JWxbQzOOARrEJIqEgorBgEEAZdVAQUBAQdANSdM6RZxrSiM\nA/2SgzLRBX32KqnmvdOFF0kNeZ3aKGsDAQgHwr4EGBYKAHAFgmsQkioJED68\nhiO1/3vnRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5vcmdw\nGbyKpqjJhn4GWp2gkd7LZ+RZ2ho/UJWAtpiAgmagpgKbDBYhBK2P25brF8jq\nu78hyD68hiO1/3vnAABS3gD/cRgqF28w+DgrUNADij1lN25C9jTMRo4YSTbY\nHDtToh4BAMFi3qXMTdw3LPF/+szl0U5hgyWcsRoDBWXdpgUcfHcO\n=fjL/\n-----END PGP PUBLIC KEY BLOCK-----\n",
+          "key": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+          "sid": "11111111111111111111111111111111"
+        },
+        "cV": {
+          "temp": "0x7564105e977516c53be337314c7e53838967bdac",
+          "wk": "BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY=",
+          "auth": {
+            "sig": "0xda89a99b3b729303a866f37a6ed84547868ccafb26b710ff80c505a1e5a7beec30c43c736a3b936dec3ae0de1f29dfc555ba26279fc2463a33b3cee039ea5a491c",
+            "validUntil": 1796256900000,
+            "from": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a"
+          },
+          "tempPgpFpr": "d7ffac44c1e933b6bf9bde06fd752fa828ed48a3",
+          "tempPgpArmor": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nxjMEaxCSKhYJKwYBBAHaRw8BAQdAI5ufGJ/qNDawkesshg29d/XJOvA6dTQh\nMvAIi9xsWaXND1Y0IGNWIFRFU1QgT05MWcLAEwQTFgoAhQWCaxCSKgMLCQcJ\nEP11L6go7UijRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5v\ncmfl/Ctn8pcTDjysyrJ3D08ao9p4KztViPI80bDn5HeF4QUVCggODAQWAAIB\nAhkBApsDAh4BFiEE1/+sRMHpM7a/m94G/XUvqCjtSKMAACIqAQCoSDCjSJ0H\n0BAI9M3JTbNbErDkCRMgm2OeECmDRyXW5gD/VpSh/DDmIy+jmI9RX9zQ2TEs\njyfbiKU3JWCnez/x+A7OOARrEJIqEgorBgEEAZdVAQUBAQdAYoguO5DBXv3l\nAmfnNWK3CtSXhNoy11QEmQHtuARQ/i8DAQgHwr4EGBYKAHAFgmsQkioJEP11\nL6go7UijRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5vcmdL\nr8NGJfpTv0dA2TOGE1cIbMOQdJ6Z1S/UG+kxPOfD5QKbDBYhBNf/rETB6TO2\nv5veBv11L6go7UijAACWMAEAm28cg3L5QICKnqCksxzGpgsbDEdcoI0283De\nXT/bvDABAPLtOUKgVTy/6cXKRk1GYpIlNbt03mNRY87ZlA9Z5DQI\n=Ctrc\n-----END PGP PUBLIC KEY BLOCK-----\n",
+          "key": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=",
+          "sid": "22222222222222222222222222222222"
+        },
+        "proto": 4,
+        "from": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a",
+        "to": "0x1563915e194d8cfba1943570603f7606a3115508",
+        "timestamp": 1796256000000
+      },
+      "expect": "reject",
+      "failureCode": "recipient",
+      "id": "reject_control_to_not_local",
+      "outerFrom": "0x1563915e194d8cfba1943570603f7606a3115508",
+      "signal": {
+        "callId": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "createdAt": 1796256001000,
+        "reason": "declined",
+        "proto": 4,
+        "from": "0x1563915e194d8cfba1943570603f7606a3115508",
+        "sessionId": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "to": "0x1563915e194d8cfba1943570603f7606a3115508",
+        "type": "voice_call_reject_v1",
+        "expiresAt": 1796256900000,
+        "timestamp": 1796256001000
+      },
+      "layer": "sdk_inbound"
+    },
+    {
+      "offer": {
+        "callId": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "sessionId": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "type": "voice_call_offer_v1",
+        "expiresAt": 1796256900000,
+        "sig": "0x6f4b849460202290b4ff1d0276e0f5cd570d4c5464fca23fa5e56476ce7373da37b8008996a5f5f5da3d97ccd1d774744a1a8b3e7ad6514ecf2bfe7e45221c211c",
+        "codec": "opus",
+        "createdAt": 1796256000000,
+        "cv": {
+          "temp": "0x5cbdd86a2fa8dc4bddd8a8f69dba48572eec07fb",
+          "wk": "BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU=",
+          "auth": {
+            "sig": "0x136b1d24f70854a7e3176eb8af048a3717f8b5dd37915642c08c6c1da669bd98503e0e569e75a9944523599231f98e70e283e9a4917f59cbadd359af8c65e1141b",
+            "validUntil": 1796256900000,
+            "from": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a"
+          },
+          "tempPgpFpr": "ad8fdb96eb17c8eabbbf21c83ebc8623b5ff7be7",
+          "tempPgpArmor": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nxjMEaxCSKhYJKwYBBAHaRw8BAQdASTXvR5duaf/8+Etiws7Uc2MwfoDQDPcE\nCcZ87jvl+GTND1Y0IGN2IFRFU1QgT05MWcLAEwQTFgoAhQWCaxCSKgMLCQcJ\nED68hiO1/3vnRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5v\ncmeSGWHkC9gtNLHOqxeSTVDx4IrZVoS8sDDeGFQMSDOAHwUVCggODAQWAAIB\nAhkBApsDAh4BFiEErY/blusXyOq7vyHIPryGI7X/e+cAAENtAQCjjRlvFKyQ\nTjSs6MVP6Q0Fs468yzdYLRwdgdhs7GXIpQD5Adil2fG+wOR/OFGrHnivoTML\n8BDrYJ9XDWiy2JWxbQzOOARrEJIqEgorBgEEAZdVAQUBAQdANSdM6RZxrSiM\nA/2SgzLRBX32KqnmvdOFF0kNeZ3aKGsDAQgHwr4EGBYKAHAFgmsQkioJED68\nhiO1/3vnRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5vcmdw\nGbyKpqjJhn4GWp2gkd7LZ+RZ2ho/UJWAtpiAgmagpgKbDBYhBK2P25brF8jq\nu78hyD68hiO1/3vnAABS3gD/cRgqF28w+DgrUNADij1lN25C9jTMRo4YSTbY\nHDtToh4BAMFi3qXMTdw3LPF/+szl0U5hgyWcsRoDBWXdpgUcfHcO\n=fjL/\n-----END PGP PUBLIC KEY BLOCK-----\n",
+          "key": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+          "sid": "11111111111111111111111111111111"
+        },
+        "cV": {
+          "temp": "0x7564105e977516c53be337314c7e53838967bdac",
+          "wk": "BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY=",
+          "auth": {
+            "sig": "0xda89a99b3b729303a866f37a6ed84547868ccafb26b710ff80c505a1e5a7beec30c43c736a3b936dec3ae0de1f29dfc555ba26279fc2463a33b3cee039ea5a491c",
+            "validUntil": 1796256900000,
+            "from": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a"
+          },
+          "tempPgpFpr": "d7ffac44c1e933b6bf9bde06fd752fa828ed48a3",
+          "tempPgpArmor": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nxjMEaxCSKhYJKwYBBAHaRw8BAQdAI5ufGJ/qNDawkesshg29d/XJOvA6dTQh\nMvAIi9xsWaXND1Y0IGNWIFRFU1QgT05MWcLAEwQTFgoAhQWCaxCSKgMLCQcJ\nEP11L6go7UijRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5v\ncmfl/Ctn8pcTDjysyrJ3D08ao9p4KztViPI80bDn5HeF4QUVCggODAQWAAIB\nAhkBApsDAh4BFiEE1/+sRMHpM7a/m94G/XUvqCjtSKMAACIqAQCoSDCjSJ0H\n0BAI9M3JTbNbErDkCRMgm2OeECmDRyXW5gD/VpSh/DDmIy+jmI9RX9zQ2TEs\njyfbiKU3JWCnez/x+A7OOARrEJIqEgorBgEEAZdVAQUBAQdAYoguO5DBXv3l\nAmfnNWK3CtSXhNoy11QEmQHtuARQ/i8DAQgHwr4EGBYKAHAFgmsQkioJEP11\nL6go7UijRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5vcmdL\nr8NGJfpTv0dA2TOGE1cIbMOQdJ6Z1S/UG+kxPOfD5QKbDBYhBNf/rETB6TO2\nv5veBv11L6go7UijAACWMAEAm28cg3L5QICKnqCksxzGpgsbDEdcoI0283De\nXT/bvDABAPLtOUKgVTy/6cXKRk1GYpIlNbt03mNRY87ZlA9Z5DQI\n=Ctrc\n-----END PGP PUBLIC KEY BLOCK-----\n",
+          "key": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=",
+          "sid": "22222222222222222222222222222222"
+        },
+        "proto": 4,
+        "from": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a",
+        "to": "0x1563915e194d8cfba1943570603f7606a3115508",
+        "timestamp": 1796256000000
+      },
+      "expect": "reject",
+      "failureCode": "time",
+      "id": "reject_control_expired",
+      "outerFrom": "0x1563915e194d8cfba1943570603f7606a3115508",
+      "signal": {
+        "callId": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "createdAt": 1796256000000,
+        "reason": "declined",
+        "proto": 4,
+        "from": "0x1563915e194d8cfba1943570603f7606a3115508",
+        "sessionId": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "to": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a",
+        "type": "voice_call_reject_v1",
+        "expiresAt": 1796256000999,
+        "timestamp": 1796256001000
+      },
+      "layer": "sdk_inbound"
+    },
+    {
+      "offer": {
+        "callId": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "sessionId": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "type": "voice_call_offer_v1",
+        "expiresAt": 1796256900000,
+        "sig": "0x6f4b849460202290b4ff1d0276e0f5cd570d4c5464fca23fa5e56476ce7373da37b8008996a5f5f5da3d97ccd1d774744a1a8b3e7ad6514ecf2bfe7e45221c211c",
+        "codec": "opus",
+        "createdAt": 1796256000000,
+        "cv": {
+          "temp": "0x5cbdd86a2fa8dc4bddd8a8f69dba48572eec07fb",
+          "wk": "BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU=",
+          "auth": {
+            "sig": "0x136b1d24f70854a7e3176eb8af048a3717f8b5dd37915642c08c6c1da669bd98503e0e569e75a9944523599231f98e70e283e9a4917f59cbadd359af8c65e1141b",
+            "validUntil": 1796256900000,
+            "from": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a"
+          },
+          "tempPgpFpr": "ad8fdb96eb17c8eabbbf21c83ebc8623b5ff7be7",
+          "tempPgpArmor": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nxjMEaxCSKhYJKwYBBAHaRw8BAQdASTXvR5duaf/8+Etiws7Uc2MwfoDQDPcE\nCcZ87jvl+GTND1Y0IGN2IFRFU1QgT05MWcLAEwQTFgoAhQWCaxCSKgMLCQcJ\nED68hiO1/3vnRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5v\ncmeSGWHkC9gtNLHOqxeSTVDx4IrZVoS8sDDeGFQMSDOAHwUVCggODAQWAAIB\nAhkBApsDAh4BFiEErY/blusXyOq7vyHIPryGI7X/e+cAAENtAQCjjRlvFKyQ\nTjSs6MVP6Q0Fs468yzdYLRwdgdhs7GXIpQD5Adil2fG+wOR/OFGrHnivoTML\n8BDrYJ9XDWiy2JWxbQzOOARrEJIqEgorBgEEAZdVAQUBAQdANSdM6RZxrSiM\nA/2SgzLRBX32KqnmvdOFF0kNeZ3aKGsDAQgHwr4EGBYKAHAFgmsQkioJED68\nhiO1/3vnRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5vcmdw\nGbyKpqjJhn4GWp2gkd7LZ+RZ2ho/UJWAtpiAgmagpgKbDBYhBK2P25brF8jq\nu78hyD68hiO1/3vnAABS3gD/cRgqF28w+DgrUNADij1lN25C9jTMRo4YSTbY\nHDtToh4BAMFi3qXMTdw3LPF/+szl0U5hgyWcsRoDBWXdpgUcfHcO\n=fjL/\n-----END PGP PUBLIC KEY BLOCK-----\n",
+          "key": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+          "sid": "11111111111111111111111111111111"
+        },
+        "cV": {
+          "temp": "0x7564105e977516c53be337314c7e53838967bdac",
+          "wk": "BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY=",
+          "auth": {
+            "sig": "0xda89a99b3b729303a866f37a6ed84547868ccafb26b710ff80c505a1e5a7beec30c43c736a3b936dec3ae0de1f29dfc555ba26279fc2463a33b3cee039ea5a491c",
+            "validUntil": 1796256900000,
+            "from": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a"
+          },
+          "tempPgpFpr": "d7ffac44c1e933b6bf9bde06fd752fa828ed48a3",
+          "tempPgpArmor": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nxjMEaxCSKhYJKwYBBAHaRw8BAQdAI5ufGJ/qNDawkesshg29d/XJOvA6dTQh\nMvAIi9xsWaXND1Y0IGNWIFRFU1QgT05MWcLAEwQTFgoAhQWCaxCSKgMLCQcJ\nEP11L6go7UijRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5v\ncmfl/Ctn8pcTDjysyrJ3D08ao9p4KztViPI80bDn5HeF4QUVCggODAQWAAIB\nAhkBApsDAh4BFiEE1/+sRMHpM7a/m94G/XUvqCjtSKMAACIqAQCoSDCjSJ0H\n0BAI9M3JTbNbErDkCRMgm2OeECmDRyXW5gD/VpSh/DDmIy+jmI9RX9zQ2TEs\njyfbiKU3JWCnez/x+A7OOARrEJIqEgorBgEEAZdVAQUBAQdAYoguO5DBXv3l\nAmfnNWK3CtSXhNoy11QEmQHtuARQ/i8DAQgHwr4EGBYKAHAFgmsQkioJEP11\nL6go7UijRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5vcmdL\nr8NGJfpTv0dA2TOGE1cIbMOQdJ6Z1S/UG+kxPOfD5QKbDBYhBNf/rETB6TO2\nv5veBv11L6go7UijAACWMAEAm28cg3L5QICKnqCksxzGpgsbDEdcoI0283De\nXT/bvDABAPLtOUKgVTy/6cXKRk1GYpIlNbt03mNRY87ZlA9Z5DQI\n=Ctrc\n-----END PGP PUBLIC KEY BLOCK-----\n",
+          "key": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=",
+          "sid": "22222222222222222222222222222222"
+        },
+        "proto": 4,
+        "from": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a",
+        "to": "0x1563915e194d8cfba1943570603f7606a3115508",
+        "timestamp": 1796256000000
+      },
+      "expect": "reject",
+      "failureCode": "not_preconnect",
+      "id": "reject_chat_end_after_active",
+      "outerFrom": "0x1563915e194d8cfba1943570603f7606a3115508",
+      "callStageActive": true,
+      "signal": {
+        "callId": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "createdAt": 1796256001000,
+        "proto": 4,
+        "from": "0x1563915e194d8cfba1943570603f7606a3115508",
+        "sessionId": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "to": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a",
+        "type": "voice_end_v1",
+        "expiresAt": 1796256900000,
+        "timestamp": 1796256001000
+      },
+      "layer": "sdk_inbound"
+    },
+    {
+      "offer": {
+        "callId": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "sessionId": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "type": "voice_call_offer_v1",
+        "expiresAt": 1796256900000,
+        "sig": "0x6f4b849460202290b4ff1d0276e0f5cd570d4c5464fca23fa5e56476ce7373da37b8008996a5f5f5da3d97ccd1d774744a1a8b3e7ad6514ecf2bfe7e45221c211c",
+        "codec": "opus",
+        "createdAt": 1796256000000,
+        "cv": {
+          "temp": "0x5cbdd86a2fa8dc4bddd8a8f69dba48572eec07fb",
+          "wk": "BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU=",
+          "auth": {
+            "sig": "0x136b1d24f70854a7e3176eb8af048a3717f8b5dd37915642c08c6c1da669bd98503e0e569e75a9944523599231f98e70e283e9a4917f59cbadd359af8c65e1141b",
+            "validUntil": 1796256900000,
+            "from": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a"
+          },
+          "tempPgpFpr": "ad8fdb96eb17c8eabbbf21c83ebc8623b5ff7be7",
+          "tempPgpArmor": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nxjMEaxCSKhYJKwYBBAHaRw8BAQdASTXvR5duaf/8+Etiws7Uc2MwfoDQDPcE\nCcZ87jvl+GTND1Y0IGN2IFRFU1QgT05MWcLAEwQTFgoAhQWCaxCSKgMLCQcJ\nED68hiO1/3vnRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5v\ncmeSGWHkC9gtNLHOqxeSTVDx4IrZVoS8sDDeGFQMSDOAHwUVCggODAQWAAIB\nAhkBApsDAh4BFiEErY/blusXyOq7vyHIPryGI7X/e+cAAENtAQCjjRlvFKyQ\nTjSs6MVP6Q0Fs468yzdYLRwdgdhs7GXIpQD5Adil2fG+wOR/OFGrHnivoTML\n8BDrYJ9XDWiy2JWxbQzOOARrEJIqEgorBgEEAZdVAQUBAQdANSdM6RZxrSiM\nA/2SgzLRBX32KqnmvdOFF0kNeZ3aKGsDAQgHwr4EGBYKAHAFgmsQkioJED68\nhiO1/3vnRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5vcmdw\nGbyKpqjJhn4GWp2gkd7LZ+RZ2ho/UJWAtpiAgmagpgKbDBYhBK2P25brF8jq\nu78hyD68hiO1/3vnAABS3gD/cRgqF28w+DgrUNADij1lN25C9jTMRo4YSTbY\nHDtToh4BAMFi3qXMTdw3LPF/+szl0U5hgyWcsRoDBWXdpgUcfHcO\n=fjL/\n-----END PGP PUBLIC KEY BLOCK-----\n",
+          "key": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+          "sid": "11111111111111111111111111111111"
+        },
+        "cV": {
+          "temp": "0x7564105e977516c53be337314c7e53838967bdac",
+          "wk": "BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY=",
+          "auth": {
+            "sig": "0xda89a99b3b729303a866f37a6ed84547868ccafb26b710ff80c505a1e5a7beec30c43c736a3b936dec3ae0de1f29dfc555ba26279fc2463a33b3cee039ea5a491c",
+            "validUntil": 1796256900000,
+            "from": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a"
+          },
+          "tempPgpFpr": "d7ffac44c1e933b6bf9bde06fd752fa828ed48a3",
+          "tempPgpArmor": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nxjMEaxCSKhYJKwYBBAHaRw8BAQdAI5ufGJ/qNDawkesshg29d/XJOvA6dTQh\nMvAIi9xsWaXND1Y0IGNWIFRFU1QgT05MWcLAEwQTFgoAhQWCaxCSKgMLCQcJ\nEP11L6go7UijRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5v\ncmfl/Ctn8pcTDjysyrJ3D08ao9p4KztViPI80bDn5HeF4QUVCggODAQWAAIB\nAhkBApsDAh4BFiEE1/+sRMHpM7a/m94G/XUvqCjtSKMAACIqAQCoSDCjSJ0H\n0BAI9M3JTbNbErDkCRMgm2OeECmDRyXW5gD/VpSh/DDmIy+jmI9RX9zQ2TEs\njyfbiKU3JWCnez/x+A7OOARrEJIqEgorBgEEAZdVAQUBAQdAYoguO5DBXv3l\nAmfnNWK3CtSXhNoy11QEmQHtuARQ/i8DAQgHwr4EGBYKAHAFgmsQkioJEP11\nL6go7UijRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5vcmdL\nr8NGJfpTv0dA2TOGE1cIbMOQdJ6Z1S/UG+kxPOfD5QKbDBYhBNf/rETB6TO2\nv5veBv11L6go7UijAACWMAEAm28cg3L5QICKnqCksxzGpgsbDEdcoI0283De\nXT/bvDABAPLtOUKgVTy/6cXKRk1GYpIlNbt03mNRY87ZlA9Z5DQI\n=Ctrc\n-----END PGP PUBLIC KEY BLOCK-----\n",
+          "key": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=",
+          "sid": "22222222222222222222222222222222"
+        },
+        "proto": 4,
+        "from": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a",
+        "to": "0x1563915e194d8cfba1943570603f7606a3115508",
+        "timestamp": 1796256000000
+      },
+      "expect": "reject",
+      "failureCode": "inner_from_mismatch",
+      "id": "reject_inner_from_mismatch",
+      "outerFrom": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a",
+      "signal": {
+        "callId": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "createdAt": 1796256001000,
+        "reason": "declined",
+        "proto": 4,
+        "from": "0x1563915e194d8cfba1943570603f7606a3115508",
+        "sessionId": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "to": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a",
+        "type": "voice_call_reject_v1",
+        "expiresAt": 1796256900000,
+        "timestamp": 1796256001000
+      },
+      "layer": "sdk_inbound"
+    },
+    {
+      "expect": "reject",
+      "note": "Unknown voice* type in a leaf at layer 9, inside four JSON text wrappers. Depth is not a refusal reason; the leaf refuses the line by its name. discard=true.",
+      "discard": true,
+      "failureCode": "unknown_voice_type",
+      "plaintext": "{\"text\":\"{\\\"text\\\":\\\"{\\\\\\\"text\\\\\\\":\\\\\\\"{\\\\\\\\\\\\\\\"text\\\\\\\\\\\\\\\":\\\\\\\\\\\\\\\"{\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"type\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\":\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"voice_nested_unknown_v1\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\",\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"callId\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\":\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"x\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"}\\\\\\\\\\\\\\\"}\\\\\\\"}\\\"}\"}",
+      "id": "reject_unknown_voice_nested_depth_9",
+      "layer": "sdk_inbound_discard"
+    },
+    {
+      "expect": "accept",
+      "note": "J253: W=2 text wrappers; normal text leaf at depth 5 (< MAX_DEPTH=8). shouldDiscard=false.",
+      "discard": false,
+      "failureCode": null,
+      "plaintext": "{\"text\":\"{\\\"text\\\":\\\"{\\\\\\\"type\\\\\\\":\\\\\\\"text\\\\\\\",\\\\\\\"text\\\\\\\":\\\\\\\"hello within depth\\\\\\\"}\\\"}\"}",
+      "id": "accept_nested_text_within_depth_8",
+      "layer": "sdk_inbound_discard"
+    },
+    {
+      "offer": {
+        "callId": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "sessionId": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "type": "voice_call_offer_v1",
+        "expiresAt": 1796256900000,
+        "sig": "0x6f4b849460202290b4ff1d0276e0f5cd570d4c5464fca23fa5e56476ce7373da37b8008996a5f5f5da3d97ccd1d774744a1a8b3e7ad6514ecf2bfe7e45221c211c",
+        "codec": "opus",
+        "createdAt": 1796256000000,
+        "cv": {
+          "temp": "0x5cbdd86a2fa8dc4bddd8a8f69dba48572eec07fb",
+          "wk": "BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU=",
+          "auth": {
+            "sig": "0x136b1d24f70854a7e3176eb8af048a3717f8b5dd37915642c08c6c1da669bd98503e0e569e75a9944523599231f98e70e283e9a4917f59cbadd359af8c65e1141b",
+            "validUntil": 1796256900000,
+            "from": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a"
+          },
+          "tempPgpFpr": "ad8fdb96eb17c8eabbbf21c83ebc8623b5ff7be7",
+          "tempPgpArmor": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nxjMEaxCSKhYJKwYBBAHaRw8BAQdASTXvR5duaf/8+Etiws7Uc2MwfoDQDPcE\nCcZ87jvl+GTND1Y0IGN2IFRFU1QgT05MWcLAEwQTFgoAhQWCaxCSKgMLCQcJ\nED68hiO1/3vnRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5v\ncmeSGWHkC9gtNLHOqxeSTVDx4IrZVoS8sDDeGFQMSDOAHwUVCggODAQWAAIB\nAhkBApsDAh4BFiEErY/blusXyOq7vyHIPryGI7X/e+cAAENtAQCjjRlvFKyQ\nTjSs6MVP6Q0Fs468yzdYLRwdgdhs7GXIpQD5Adil2fG+wOR/OFGrHnivoTML\n8BDrYJ9XDWiy2JWxbQzOOARrEJIqEgorBgEEAZdVAQUBAQdANSdM6RZxrSiM\nA/2SgzLRBX32KqnmvdOFF0kNeZ3aKGsDAQgHwr4EGBYKAHAFgmsQkioJED68\nhiO1/3vnRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5vcmdw\nGbyKpqjJhn4GWp2gkd7LZ+RZ2ho/UJWAtpiAgmagpgKbDBYhBK2P25brF8jq\nu78hyD68hiO1/3vnAABS3gD/cRgqF28w+DgrUNADij1lN25C9jTMRo4YSTbY\nHDtToh4BAMFi3qXMTdw3LPF/+szl0U5hgyWcsRoDBWXdpgUcfHcO\n=fjL/\n-----END PGP PUBLIC KEY BLOCK-----\n",
+          "key": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+          "sid": "11111111111111111111111111111111"
+        },
+        "cV": {
+          "temp": "0x7564105e977516c53be337314c7e53838967bdac",
+          "wk": "BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY=",
+          "auth": {
+            "sig": "0xda89a99b3b729303a866f37a6ed84547868ccafb26b710ff80c505a1e5a7beec30c43c736a3b936dec3ae0de1f29dfc555ba26279fc2463a33b3cee039ea5a491c",
+            "validUntil": 1796256900000,
+            "from": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a"
+          },
+          "tempPgpFpr": "d7ffac44c1e933b6bf9bde06fd752fa828ed48a3",
+          "tempPgpArmor": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nxjMEaxCSKhYJKwYBBAHaRw8BAQdAI5ufGJ/qNDawkesshg29d/XJOvA6dTQh\nMvAIi9xsWaXND1Y0IGNWIFRFU1QgT05MWcLAEwQTFgoAhQWCaxCSKgMLCQcJ\nEP11L6go7UijRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5v\ncmfl/Ctn8pcTDjysyrJ3D08ao9p4KztViPI80bDn5HeF4QUVCggODAQWAAIB\nAhkBApsDAh4BFiEE1/+sRMHpM7a/m94G/XUvqCjtSKMAACIqAQCoSDCjSJ0H\n0BAI9M3JTbNbErDkCRMgm2OeECmDRyXW5gD/VpSh/DDmIy+jmI9RX9zQ2TEs\njyfbiKU3JWCnez/x+A7OOARrEJIqEgorBgEEAZdVAQUBAQdAYoguO5DBXv3l\nAmfnNWK3CtSXhNoy11QEmQHtuARQ/i8DAQgHwr4EGBYKAHAFgmsQkioJEP11\nL6go7UijRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5vcmdL\nr8NGJfpTv0dA2TOGE1cIbMOQdJ6Z1S/UG+kxPOfD5QKbDBYhBNf/rETB6TO2\nv5veBv11L6go7UijAACWMAEAm28cg3L5QICKnqCksxzGpgsbDEdcoI0283De\nXT/bvDABAPLtOUKgVTy/6cXKRk1GYpIlNbt03mNRY87ZlA9Z5DQI\n=Ctrc\n-----END PGP PUBLIC KEY BLOCK-----\n",
+          "key": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=",
+          "sid": "22222222222222222222222222222222"
+        },
+        "proto": 4,
+        "from": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a",
+        "to": "0x1563915e194d8cfba1943570603f7606a3115508",
+        "timestamp": 1796256000000
+      },
+      "expect": "accept",
+      "note": "Recovered signer in EIP-55 checksum form (as ethers verifyMessage returns); inner from stays lower-case. Derived from positive_reject_preconnect by addChecksumOuterCase.",
+      "failureCode": null,
+      "id": "positive_reject_preconnect_checksum_outer",
+      "outerFrom": "0x1563915e194D8CfBA1943570603F7606A3115508",
+      "signal": {
+        "callId": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "createdAt": 1796256001000,
+        "reason": "declined",
+        "proto": 4,
+        "from": "0x1563915e194d8cfba1943570603f7606a3115508",
+        "sessionId": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "to": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a",
+        "type": "voice_call_reject_v1",
+        "expiresAt": 1796256900000,
+        "timestamp": 1796256001000
+      },
+      "layer": "sdk_inbound"
+    },
+    {
+      "expect": "accept",
+      "discard": false,
+      "note": "Plain user JSON in a real envelope; the string leaf is at layer 8. No voice* name, so kept.",
+      "failureCode": null,
+      "plaintext": "{\"signMessage\":\"0x1111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111\",\"from\":\"0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a\",\"text\":\"{\\\"createdAt\\\":1796256001000,\\\"sendId\\\":\\\"5f3c1a2b-0000-4000-8000-000000000001\\\",\\\"from\\\":\\\"me\\\",\\\"text\\\":\\\"{\\\\\\\"a\\\\\\\":{\\\\\\\"b\\\\\\\":{\\\\\\\"c\\\\\\\":\\\\\\\"x\\\\\\\"}}}\\\"}\",\"timestamp\":1796256001000}",
+      "id": "accept_user_json_depth_8",
+      "layer": "sdk_inbound_discard"
+    },
+    {
+      "expect": "accept",
+      "discard": false,
+      "note": "Deeper plain user JSON; the string leaf is at layer 20. No voice* name, so kept.",
+      "failureCode": null,
+      "plaintext": "{\"signMessage\":\"0x1111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111\",\"from\":\"0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a\",\"text\":\"{\\\"createdAt\\\":1796256001000,\\\"sendId\\\":\\\"5f3c1a2b-0000-4000-8000-000000000001\\\",\\\"from\\\":\\\"me\\\",\\\"text\\\":\\\"{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"v\\\\\\\":\\\\\\\"x\\\\\\\"}}}}}}}}}}}}}}}\\\"}\",\"timestamp\":1796256001000}",
+      "id": "accept_user_json_depth_9plus",
+      "layer": "sdk_inbound_discard"
+    },
+    {
+      "expect": "reject",
+      "discard": true,
+      "note": "Unknown voice* type at layer 10 (beyond 8). Refused by name.",
+      "failureCode": "unknown_voice_type",
+      "plaintext": "{\"signMessage\":\"0x1111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111\",\"from\":\"0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a\",\"text\":\"{\\\"createdAt\\\":1796256001000,\\\"sendId\\\":\\\"5f3c1a2b-0000-4000-8000-000000000001\\\",\\\"from\\\":\\\"me\\\",\\\"text\\\":\\\"{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"callId\\\\\\\":\\\\\\\"x\\\\\\\",\\\\\\\"type\\\\\\\":\\\\\\\"voice_call_cancel_v1\\\\\\\"}}}}}}\\\"}\",\"timestamp\":1796256001000}",
+      "id": "reject_unknown_voice_beyond_8",
+      "layer": "sdk_inbound_discard"
+    },
+    {
+      "expect": "accept",
+      "discard": false,
+      "note": "String leaf at layer 31, one below HARD_CAP=32. No voice* name, so kept.",
+      "failureCode": null,
+      "plaintext": "{\"signMessage\":\"0x1111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111\",\"from\":\"0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a\",\"text\":\"{\\\"createdAt\\\":1796256001000,\\\"sendId\\\":\\\"5f3c1a2b-0000-4000-8000-000000000001\\\",\\\"from\\\":\\\"me\\\",\\\"text\\\":\\\"{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"v\\\\\\\":\\\\\\\"x\\\\\\\"}}}}}}}}}}}}}}}}}}}}}}}}}}\\\"}\",\"timestamp\":1796256001000}",
+      "id": "accept_user_json_layer_31_below_hard_cap",
+      "layer": "sdk_inbound_discard"
+    },
+    {
+      "expect": "reject",
+      "discard": true,
+      "note": "String leaf at layer 32 reaches HARD_CAP=32. The walk refuses the whole line.",
+      "failureCode": "hard_cap",
+      "plaintext": "{\"signMessage\":\"0x1111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111\",\"from\":\"0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a\",\"text\":\"{\\\"createdAt\\\":1796256001000,\\\"sendId\\\":\\\"5f3c1a2b-0000-4000-8000-000000000001\\\",\\\"from\\\":\\\"me\\\",\\\"text\\\":\\\"{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"n\\\\\\\":{\\\\\\\"v\\\\\\\":\\\\\\\"x\\\\\\\"}}}}}}}}}}}}}}}}}}}}}}}}}}}\\\"}\",\"timestamp\":1796256001000}",
+      "id": "reject_user_json_layer_32_hard_cap",
+      "layer": "sdk_inbound_discard"
+    },
+    {
+      "expect": "reject",
+      "discard": true,
+      "note": "Standard base64 of a byte-order mark and an unknown voice* object, in a content layer. The mark is skipped and the object refuses the line by its name.",
+      "failureCode": "unknown_voice_type",
+      "plaintext": "{\"signMessage\":\"0x1111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111\",\"from\":\"0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a\",\"text\":\"{\\\"createdAt\\\":1796256001000,\\\"sendId\\\":\\\"5f3c1a2b-0000-4000-8000-000000000001\\\",\\\"from\\\":\\\"me\\\",\\\"text\\\":\\\"{\\\\\\\"text\\\\\\\":\\\\\\\"77u/eyJ0eXBlIjoidm9pY2VfdW5rbm93bl9ib21fdjEifQ==\\\\\\\"}\\\"}\",\"timestamp\":1796256001000}",
+      "id": "reject_unknown_voice_bom_base64",
+      "layer": "sdk_inbound_discard"
+    },
+    {
+      "expect": "reject",
+      "discard": true,
+      "note": "A byte-order mark in front of an unknown voice* object, in a string layer. The mark is skipped and the object refuses the line by its name.",
+      "failureCode": "unknown_voice_type",
+      "plaintext": "{\"signMessage\":\"0x1111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111\",\"from\":\"0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a\",\"text\":\"{\\\"createdAt\\\":1796256001000,\\\"sendId\\\":\\\"5f3c1a2b-0000-4000-8000-000000000001\\\",\\\"from\\\":\\\"me\\\",\\\"text\\\":\\\"{\\\\\\\"text\\\\\\\":\\\\\\\"\ufeff{\\\\\\\\\\\\\\\"type\\\\\\\\\\\\\\\":\\\\\\\\\\\\\\\"voice_unknown_bom_v1\\\\\\\\\\\\\\\"}\\\\\\\"}\\\"}\",\"timestamp\":1796256001000}",
+      "id": "reject_unknown_voice_bom_string",
+      "layer": "sdk_inbound_discard"
+    },
+    {
+      "expect": "accept",
+      "discard": false,
+      "note": "A byte-order mark in front of a known call signal (voice_call_offer_v1). The name is allowed, so kept.",
+      "failureCode": null,
+      "plaintext": "{\"signMessage\":\"0x1111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111\",\"from\":\"0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a\",\"text\":\"{\\\"createdAt\\\":1796256001000,\\\"sendId\\\":\\\"5f3c1a2b-0000-4000-8000-000000000001\\\",\\\"from\\\":\\\"me\\\",\\\"text\\\":\\\"{\\\\\\\"text\\\\\\\":\\\\\\\"\ufeff{\\\\\\\\\\\\\\\"type\\\\\\\\\\\\\\\":\\\\\\\\\\\\\\\"voice_call_offer_v1\\\\\\\\\\\\\\\",\\\\\\\\\\\\\\\"callId\\\\\\\\\\\\\\\":\\\\\\\\\\\\\\\"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1\\\\\\\\\\\\\\\",\\\\\\\\\\\\\\\"sessionId\\\\\\\\\\\\\\\":\\\\\\\\\\\\\\\"b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2\\\\\\\\\\\\\\\"}\\\\\\\"}\\\"}\",\"timestamp\":1796256001000}",
+      "id": "accept_bom_known_signal_control",
+      "layer": "sdk_inbound_discard"
+    },
+    {
+      "expect": "accept",
+      "discard": false,
+      "note": "Standard base64 with one hyphen inserted is outside the strict alphabet, so the text is not decoded and the line is kept.",
+      "failureCode": null,
+      "plaintext": "{\"signMessage\":\"0x1111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111\",\"from\":\"0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a\",\"text\":\"{\\\"createdAt\\\":1796256001000,\\\"sendId\\\":\\\"5f3c1a2b-0000-4000-8000-000000000001\\\",\\\"from\\\":\\\"me\\\",\\\"text\\\":\\\"77u/eyJ0-eXBlIjoidm9pY2VfdW5rbm93bl9iNjRfdjEifQ==\\\"}\",\"timestamp\":1796256001000}",
+      "id": "accept_std_b64_with_hyphen_not_decoded",
+      "layer": "sdk_inbound_discard"
+    },
+    {
+      "expect": "accept",
+      "discard": false,
+      "note": "A byte-order mark in front of standard base64 text is not a base64 character, so the text is not decoded and the line is kept.",
+      "failureCode": null,
+      "plaintext": "{\"signMessage\":\"0x1111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111\",\"from\":\"0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a\",\"text\":\"{\\\"createdAt\\\":1796256001000,\\\"sendId\\\":\\\"5f3c1a2b-0000-4000-8000-000000000001\\\",\\\"from\\\":\\\"me\\\",\\\"text\\\":\\\"\ufeffeyJ0eXBlIjoidm9pY2VfdW5rbm93bl9iNjRfdjEifQ==\\\"}\",\"timestamp\":1796256001000}",
+      "id": "accept_bom_before_std_b64_text_not_decoded",
+      "layer": "sdk_inbound_discard"
+    },
+    {
+      "expect": "reject",
+      "discard": true,
+      "note": "Standard base64 broken by a line feed every 76 characters. The line feeds are removed before decoding, so the unknown voice* object is decoded and refuses the line.",
+      "failureCode": "unknown_voice_type",
+      "plaintext": "{\"signMessage\":\"0x1111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111\",\"from\":\"0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a\",\"text\":\"{\\\"createdAt\\\":1796256001000,\\\"sendId\\\":\\\"5f3c1a2b-0000-4000-8000-000000000001\\\",\\\"from\\\":\\\"me\\\",\\\"text\\\":\\\"eyJ0eXBlIjoidm9pY2VfdW5rbm93bl9iNjRfdjEiLCJwYWQiOiJhYWFhYWFhYWFhYWFhYWFhYWFh\\\\nYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFh\\\\nYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWEifQ==\\\"}\",\"timestamp\":1796256001000}",
+      "id": "reject_std_b64_lf_every_76_unknown_voice",
+      "layer": "sdk_inbound_discard"
+    },
+    {
+      "expect": "reject",
+      "discard": true,
+      "note": "Standard base64 broken by a CRLF every 76 characters. The CR and LF characters are removed before decoding, so the unknown voice* object is decoded and refuses the line.",
+      "failureCode": "unknown_voice_type",
+      "plaintext": "{\"signMessage\":\"0x1111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111\",\"from\":\"0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a\",\"text\":\"{\\\"createdAt\\\":1796256001000,\\\"sendId\\\":\\\"5f3c1a2b-0000-4000-8000-000000000001\\\",\\\"from\\\":\\\"me\\\",\\\"text\\\":\\\"eyJ0eXBlIjoidm9pY2VfdW5rbm93bl9iNjRfdjEiLCJwYWQiOiJhYWFhYWFhYWFhYWFhYWFhYWFh\\\\r\\\\nYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFh\\\\r\\\\nYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWEifQ==\\\"}\",\"timestamp\":1796256001000}",
+      "id": "reject_std_b64_crlf_every_76_unknown_voice",
+      "layer": "sdk_inbound_discard"
+    },
+    {
+      "expect": "reject",
+      "discard": true,
+      "note": "Standard base64 with one ASCII space inserted. The space is removed before decoding, so the unknown voice* object is decoded and refuses the line.",
+      "failureCode": "unknown_voice_type",
+      "plaintext": "{\"signMessage\":\"0x1111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111\",\"from\":\"0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a\",\"text\":\"{\\\"createdAt\\\":1796256001000,\\\"sendId\\\":\\\"5f3c1a2b-0000-4000-8000-000000000001\\\",\\\"from\\\":\\\"me\\\",\\\"text\\\":\\\"eyJ0eXBlIj oidm9pY2VfdW5rbm93bl9iNjRfdjEiLCJwYWQiOiJhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWEifQ==\\\"}\",\"timestamp\":1796256001000}",
+      "id": "reject_std_b64_space_inserted_unknown_voice",
+      "layer": "sdk_inbound_discard"
+    },
+    {
+      "expect": "reject",
+      "discard": true,
+      "note": "Standard base64 with one tab character inserted. The tab is removed before decoding, so the unknown voice* object is decoded and refuses the line.",
+      "failureCode": "unknown_voice_type",
+      "plaintext": "{\"signMessage\":\"0x1111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111\",\"from\":\"0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a\",\"text\":\"{\\\"createdAt\\\":1796256001000,\\\"sendId\\\":\\\"5f3c1a2b-0000-4000-8000-000000000001\\\",\\\"from\\\":\\\"me\\\",\\\"text\\\":\\\"eyJ0eXBlIj\\\\toidm9pY2VfdW5rbm93bl9iNjRfdjEiLCJwYWQiOiJhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWEifQ==\\\"}\",\"timestamp\":1796256001000}",
+      "id": "reject_std_b64_tab_inserted_unknown_voice",
+      "layer": "sdk_inbound_discard"
+    }
+  ],
+  "localEoa": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a",
+  "warning": "TEST ONLY. Shared three-SDK Voice V4 non-offer admission vectors (D91). Deterministic keys below are disposable; never use for accounts or production.",
+  "source": "Protocol 5A shared inbound admission and layer; frozen accept from voice-v4/vectors/wire/offer-accept.json; sdk_inbound_discard vectors under the depth rule (depth is not a refusal reason; hard cap 32)",
+  "nowMs": 1796256001000,
+  "testOnlyKeys": {
+    "callerAddress": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a",
+    "otherPrivateKeyHex32": "2222222222222222222222222222222222222222222222222222222222222222",
+    "note": "TEST ONLY deterministic secp256k1 scalars (all 0x11 / all 0x22). Same keys as offer-admission-shared.json / VoiceV4WireVectorTest.",
+    "callerPrivateKeyHex32": "1111111111111111111111111111111111111111111111111111111111111111",
+    "otherAddress": "0x1563915e194d8cfba1943570603f7606a3115508"
+  }
+}

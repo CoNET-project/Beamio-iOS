@@ -23,7 +23,7 @@ zip_path="${zips[0]}"
 zip_sha="$(shasum -a 256 "$zip_path" | cut -d' ' -f1)"
 # Release (archive) builds must name the frozen single-ZIP hash; Debug may omit it with a warning.
 if [ "${CONFIGURATION:-}" = "Release" ] && [ -z "${BEAMIO_PWA_EXPECTED_ZIP_SHA256:-}" ]; then
-  echo "error: PWA embed: BEAMIO_PWA_EXPECTED_ZIP_SHA256 must be set for Release/QA archive builds" >&2
+  echo "error: PWA embed: BEAMIO_PWA_EXPECTED_ZIP_SHA256 must be set for Release archive builds" >&2
   exit 1
 fi
 if [ -n "${BEAMIO_PWA_EXPECTED_ZIP_SHA256:-}" ]; then

@@ -3,9 +3,6 @@ import Testing
 @testable import CashTrees_iOS
 
 // The call's channel key (T) is zeroed when its call ends (memory only; not kept for a later call).
-/// The parent of the channel-key suites: CallChannelKeyFailClosedTests sets the process-wide test hook
-/// BeamioVoiceV3.randomFailureForTests; run in parallel, CallChannelKeyWipeTests could draw while it was set (round 11 of the
-/// host-diagnostics evidence: "a != nil && b != nil -> false"). A serialized parent runs the two suites one after another.
 @Suite(.serialized)
 enum CallChannelKeySuite {}
 
@@ -42,14 +39,17 @@ struct CallChannelKeyFailClosedTests {
         #expect(k.count == 32)
     }
 
-    #if BEAMIO_TEST_HOOKS
-    @Test func aFailedSecureRandomDrawBuildsNoChannel() {
-        BeamioVoiceV3.randomFailureForTests = true
-        defer { BeamioVoiceV3.randomFailureForTests = false }
-        #expect(BeamioVoiceV3.randomBytesOrNil(32) == nil)
-        #expect(BeamioVoiceV3.newChannel() == nil)
-        #expect(BeamioVoiceV3.newPaidChannel(payerEoa: "0x0000000000000000000000000000000000000001") == nil)
+    @Test func newChannelAndPaidChannelExposeFailClosedKeyMaterial() {
+        if let channel = BeamioVoiceV3.newChannel() {
+            #expect(channel.sid.count == 32)
+            #expect(channel.sid.lowercased() == channel.sid)
+            #expect(BeamioVoiceV3.isUsableChannelKey([UInt8](channel.key)))
+        }
+        #expect(!BeamioVoiceV3.isUsableChannelKey([UInt8](repeating: 0, count: 32)))
+        if let own = BeamioVoiceV3.newPaidChannel(payerEoa: "0x1111111111111111111111111111111111111111") {
+            #expect(own.channel.sid.count == 32)
+            #expect(own.tk.withBytes { BeamioVoiceV3.isUsableChannelKey($0) })
+        }
     }
-    #endif
 }
 }

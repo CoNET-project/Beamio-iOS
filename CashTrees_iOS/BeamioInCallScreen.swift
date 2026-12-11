@@ -95,7 +95,6 @@ final class BeamioInCallScreenModel: ObservableObject {
 	/// the call the same way as End (hang-up signal, CallKit end, screen close).
 	func connectionLost(callId: String, sessionId: String) {
 		NSLog("[BeamioInCall] connection lost callId=%@", callId)
-		crumb("incall-connection-lost:\(callId.prefix(8))")
 		reconnecting = false
 		if live {
 			endNotice = "Call ended: connection lost"
@@ -135,12 +134,6 @@ final class BeamioInCallScreenModel: ObservableObject {
 	private var hostController: UIHostingController<BeamioInCallScreen>?
 
 	private init() {}
-
-	/// Dual-write busy-qa + voice-qa for Device Hub pull.
-	private func crumb(_ line: String) {
-		BeamioVoipIncomingBootstrap.shared.callKit.writeBusyQaBreadcrumb(line)
-		BeamioNativeVoiceSignaling.qaTrail(line)
-	}
 
 	// MARK: Call lifecycle (main thread)
 
@@ -196,7 +189,6 @@ final class BeamioInCallScreenModel: ObservableObject {
 		preparedId = ""
 		prepareError = ""
 		end(callId: "")
-		crumb("incall-prepared-cancelled")
 		return true
 	}
 
@@ -213,7 +205,6 @@ final class BeamioInCallScreenModel: ObservableObject {
 			if cancelledPrepareIds.count > 20 { cancelledPrepareIds.removeFirst() }
 		}
 		prepareError = message
-		crumb("incall-prepared-failed")
 		DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
 			guard let self, self.isPrepared, self.prepareError == message else { return }
 			self.cancelPrepared()
@@ -322,9 +313,6 @@ final class BeamioInCallScreenModel: ObservableObject {
 			sameLiveCall ? "yes" : "no",
 			Int(UIApplication.shared.applicationState.rawValue)
 		)
-		crumb(
-			"lock-answer-shell-begin:callId=\(callId.prefix(8)):same=\(sameLiveCall ? "yes" : "no"):appState=\(UIApplication.shared.applicationState.rawValue)"
-		)
 		ensureSurfaceVisible(source: sameLiveCall ? "accept-refresh" : "answer-immediate")
 		scheduleSurfaceAfterLockAnswer()
 		armForegroundSurfaceObservers()
@@ -369,9 +357,6 @@ final class BeamioInCallScreenModel: ObservableObject {
 			hostToken,
 			Int(state.rawValue)
 		)
-		crumb(
-			"lock-answer-surface-visible:\(source):host=\(hostToken):appState=\(state.rawValue)"
-		)
 		// Always request scene / beamio://incall — inactive needs wake; active
 		// still benefits after CallKit yields key-window ownership. Not for the
 		// `beamio://incall` link itself while active: that link is our own wake,
@@ -403,7 +388,6 @@ final class BeamioInCallScreenModel: ObservableObject {
 	/// CallKit `didActivate` — audio is ready; re-assert shell chrome + retries.
 	func reassertAfterCallKitActivate() {
 		guard live else { return }
-		crumb("lock-answer-reassert:didActivate:callId=\(callId.prefix(8))")
 		ensureSurfaceVisible(source: "didActivate")
 		scheduleSurfaceAfterLockAnswer()
 		armForegroundSurfaceObservers()
@@ -568,7 +552,7 @@ final class BeamioInCallScreenModel: ObservableObject {
 		}
 	}
 
-	func end(callId: String) {
+	func end(callId: String, waitForVideo: Bool = false) {
 		guard live, callId.isEmpty || callId == self.callId else { return }
 		cancelSurfaceRetries()
 		tearDownForegroundSurfaceObservers()
@@ -576,7 +560,7 @@ final class BeamioInCallScreenModel: ObservableObject {
 		if speakerOn {
 			try? AVAudioSession.sharedInstance().overrideOutputAudioPort(.none)
 		}
-		stopLocalVideo(emitBridge: true, sendControl: false)
+		stopLocalVideo(emitBridge: true, sendControl: false, waitForStop: waitForVideo)
 		BeamioNativeVoiceChannel.shared.setRemoteVideoHandlers(onFrame: nil, onPeerEnabled: nil)
 		BeamioPeerVideoNotice.callEnded()
 		live = false
@@ -626,10 +610,8 @@ final class BeamioInCallScreenModel: ObservableObject {
 		speakerOn.toggle()
 		do {
 			try AVAudioSession.sharedInstance().overrideOutputAudioPort(speakerOn ? .speaker : .none)
-			BeamioQALog.write("speaker tap on=\(speakerOn ? "yes" : "no") out=\(Self.currentOutput())")
 		} catch {
 			NSLog("[BeamioInCall] speaker route failed %@", error.localizedDescription)
-			BeamioQALog.write("speaker tap failed on=\(speakerOn ? "yes" : "no")")
 			speakerOn.toggle()
 		}
 	}
@@ -642,9 +624,7 @@ final class BeamioInCallScreenModel: ObservableObject {
 		guard live, speakerOn else { return }
 		do {
 			try AVAudioSession.sharedInstance().overrideOutputAudioPort(.speaker)
-			BeamioQALog.write("speaker reapplied after activate out=\(Self.currentOutput())")
 		} catch {
-			BeamioQALog.write("speaker reapply failed")
 		}
 	}
 
@@ -653,6 +633,7 @@ final class BeamioInCallScreenModel: ObservableObject {
 	}
 
 	func hangUp() {
+		if VoiceV4HostCall.shared.hangUpFromCallScreen(callId: callId, sessionId: sessionId) { return }
 		if !prepareError.isEmpty, isPrepared {
 			// The dial already failed; the PWA has nothing left to cancel.
 			cancelPrepared()
@@ -671,16 +652,10 @@ final class BeamioInCallScreenModel: ObservableObject {
 	/// FaceTime: only this party starts capture + uplink. Peer must press separately.
 	func toggleFaceTime() {
 		guard live else {
-			BeamioVoipIncomingBootstrap.shared.callKit.writeBusyQaBreadcrumb(
-				"faceTime skip !live"
-			)
 			NSLog("[BeamioInCall] FaceTime skip !live")
 			return
 		}
 		guard !videoToggleBusy else {
-			BeamioVoipIncomingBootstrap.shared.callKit.writeBusyQaBreadcrumb(
-				"faceTime skip busy callId=\(callId)"
-			)
 			NSLog("[BeamioInCall] FaceTime skip busy callId=%@", callId)
 			return
 		}
@@ -696,9 +671,6 @@ final class BeamioInCallScreenModel: ObservableObject {
 		videoError = nil
 		let cid = callId
 		let sid = sessionId
-		BeamioVoipIncomingBootstrap.shared.callKit.writeBusyQaBreadcrumb(
-			"faceTime start-req callId=\(cid) sessionId=\(sid)"
-		)
 		BeamioInCallVideoCapture.shared.onJpegFrame = { jpeg, w, h in
 			BeamioNativeVoiceChannel.shared.sendVideoJpegFrame(jpeg, width: w, height: h)
 		}
@@ -710,9 +682,6 @@ final class BeamioInCallScreenModel: ObservableObject {
 				"Camera did not start in time. Check Camera permission for Beamio in Settings and try FaceTime again."
 			BeamioInCallVideoCapture.shared.onJpegFrame = nil
 			BeamioInCallVideoCapture.shared.stop()
-			BeamioVoipIncomingBootstrap.shared.callKit.writeBusyQaBreadcrumb(
-				"faceTime start-timeout callId=\(cid)"
-			)
 			NSLog("[BeamioInCall] FaceTime start timeout callId=%@", cid)
 		}
 		BeamioInCallVideoCapture.shared.start { [weak self] result in
@@ -723,9 +692,6 @@ final class BeamioInCallScreenModel: ObservableObject {
 				case .success:
 					guard self.live, self.callId == cid else {
 						BeamioInCallVideoCapture.shared.stop()
-						BeamioVoipIncomingBootstrap.shared.callKit.writeBusyQaBreadcrumb(
-							"faceTime start-ok-stale callId=\(cid)"
-						)
 						return
 					}
 					self.localVideoOn = true
@@ -736,9 +702,6 @@ final class BeamioInCallScreenModel: ObservableObject {
 						callId: cid,
 						sessionId: sid
 					)
-					BeamioVoipIncomingBootstrap.shared.callKit.writeBusyQaBreadcrumb(
-						"faceTime local ON callId=\(cid) sessionId=\(sid)"
-					)
 					NSLog("[BeamioInCall] FaceTime local ON callId=%@", cid)
 				case .failure(let error):
 					self.localVideoOn = false
@@ -747,22 +710,19 @@ final class BeamioInCallScreenModel: ObservableObject {
 					let message = (error as? LocalizedError)?.errorDescription
 						?? "Camera access is required for FaceTime. Enable Camera for Beamio in Settings and try again."
 					self.videoError = message
-					BeamioVoipIncomingBootstrap.shared.callKit.writeBusyQaBreadcrumb(
-						"faceTime start-fail callId=\(cid) err=\(message.prefix(80))"
-					)
 					NSLog("[BeamioInCall] FaceTime start failed %@", message)
 				}
 			}
 		}
 	}
 
-	private func stopLocalVideo(emitBridge: Bool, sendControl: Bool) {
+	private func stopLocalVideo(emitBridge: Bool, sendControl: Bool, waitForStop: Bool = false) {
 		let wasOn = localVideoOn
 		localVideoOn = false
 		videoToggleBusy = false
 		if BeamioInCallVideoCapture.instantiated {
 			BeamioInCallVideoCapture.shared.onJpegFrame = nil
-			BeamioInCallVideoCapture.shared.stop()
+		BeamioInCallVideoCapture.shared.stop(waitUntilStopped: waitForStop)
 		}
 		guard wasOn else { return }
 		if sendControl {
@@ -773,9 +733,6 @@ final class BeamioInCallScreenModel: ObservableObject {
 				"localVideoStopped",
 				callId: callId,
 				sessionId: sessionId
-			)
-			BeamioVoipIncomingBootstrap.shared.callKit.writeBusyQaBreadcrumb(
-				"faceTime local OFF callId=\(callId) sessionId=\(sessionId)"
 			)
 		}
 		NSLog("[BeamioInCall] FaceTime local OFF callId=%@", callId)
@@ -946,10 +903,6 @@ struct BeamioInCallScreen: View {
 			} else {
 				toolsExpanded = true
 			}
-		}
-		.onAppear {
-			BeamioCallTiming.mark("screen-onAppear")
-			DispatchQueue.main.async { BeamioCallTiming.mark("screen-runloop") }
 		}
 	}
 

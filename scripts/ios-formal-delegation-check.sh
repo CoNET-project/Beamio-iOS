@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Formal-mode check of the authoritative gate's delegation line.
-# Sourced by build-qa-adhoc.sh and by scripts/test-ios-formal-delegation.sh. It only reads the gate's output; the gate
-# itself is never replaced. Without a delegation the gate falls back to the owner/unreleased rules, so exit 0 alone
+# Sourced by scripts/build-ios-formal.sh and by scripts/test-ios-formal-delegation.sh. It only reads the gate's output; the gate
+# itself is never replaced. Without a delegation the gate falls back to the owner rules, so exit 0 alone
 # does not prove a delegated freeze.
 #
 # formal_delegation_check LOG ROOT_ZIP_SHA ACTUAL_ZIP_SHA

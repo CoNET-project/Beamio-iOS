@@ -1,10 +1,10 @@
 #!/bin/zsh
-# Stub cases for the same-source digest (macho_digest) of build-qa-adhoc.sh. The function is
-# extracted from build-qa-adhoc.sh and run under zsh like the script. Fixtures are temporary copies of a system Mach-O.
+# Stub cases for the same-source digest (macho_digest) of scripts/build-ios-formal.sh. The function is
+# extracted from scripts/build-ios-formal.sh and run under zsh like the script. Fixtures are temporary copies of a system Mach-O.
 set -euo pipefail
 HERE="${0:A:h}"; ROOT="${HERE:h}"
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
-sed -n '/^macho_digest() {/,/^}/p; /^check_same_source_evidence() {/,/^}/p' "$ROOT/build-qa-adhoc.sh" > "$TMP/fn.zsh"
+sed -n '/^macho_digest() {/,/^}/p; /^check_same_source_evidence() {/,/^}/p' "$ROOT/scripts/build-ios-formal.sh" > "$TMP/fn.zsh"
 source "$TMP/fn.zsh"
 # Fixtures: thin arm64e copies of system binaries with the platform signature removed, then signed ad hoc per app (a different
 # identifier per app stands for the two exports' different signatures of the same archive).

@@ -11,8 +11,7 @@ expect() {  # $1 mode, $2 rc, $3 expected ACCEPT|REJECT
 }
 for rc in 0; do expect formal "$rc" ACCEPT; done
 for rc in 4 1 2 255; do expect formal "$rc" REJECT; done
-expect qa 4 ACCEPT
-for rc in 0 1 2 255; do expect qa "$rc" REJECT; done
+for rc in 0 4 1 2 255; do expect qa "$rc" REJECT; done
 expect bogus 0 REJECT
 echo "failures: $fails"
 exit $fails

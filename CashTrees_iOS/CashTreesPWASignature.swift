@@ -20,15 +20,15 @@ nonisolated struct CashTreesPWAOtaPublicKey: Equatable {
 }
 
 /// Public keys trusted to sign the OTA manifest. Several may be listed so a key can be rotated (ship old + new, sign with
-/// the new one). The production table is empty until production keys exist: an empty table means no OTA at all.
+/// the new one). The production table holds the one production public key; its private key is kept by the project
+/// owner and is not held by any engineering seat. An empty table means no OTA at all.
 nonisolated enum CashTreesPWAOtaKeys {
-    static let production: [CashTreesPWAOtaPublicKey] = []
+    static let production: [CashTreesPWAOtaPublicKey] = [
+        CashTreesPWAOtaPublicKey(keyId: "8149e1eadb39d15f", publicKeyBase64: "q30hmUdB1QF2+a50QDvfjjXAdOtqXW4HifK/FiRdSUk="),
+    ]
 
-    /// The table the app uses. Only a build compiled with BEAMIO_QA_OTA can add a key, from its own Info.plist.
+    /// The table the app uses.
     static var trusted: [CashTreesPWAOtaPublicKey] {
-        #if BEAMIO_QA_OTA
-        if let qa = CashTreesPWAOtaQA.publicKey { return production + [qa] }
-        #endif
         return production
     }
 
@@ -42,7 +42,7 @@ nonisolated enum CashTreesPWAOtaKeys {
 }
 
 /// Release phase: enforced. Only bundles whose verdict is `.ok` are ever staged or activated. A compile-time constant: no
-/// server flag, setting or QA switch can change it.
+/// server flag, setting or feature switch can change it.
 nonisolated enum CashTreesPWAOtaPolicy {
     static let enforce = true
     /// SHA-256 (hex) of signed payloads that must never be accepted again. Empty by default.
@@ -446,24 +446,3 @@ nonisolated enum CashTreesPWAZipCanonical {
         return .ok
     }
 }
-
-#if BEAMIO_QA_OTA
-/// QA-only OTA endpoint and test key (compiled only with BEAMIO_QA_OTA; never in a release or store build). Values come
-/// from the QA build's own Info.plist: BeamioQAOtaManifestURL (http://127.0.0.1:<port>/...), BeamioQAOtaPublicKey
-/// (base64 raw Ed25519). The test private key lives only in the local stub process.
-nonisolated enum CashTreesPWAOtaQA {
-    static var manifestURL: URL? {
-        guard let s = Bundle.main.object(forInfoDictionaryKey: "BeamioQAOtaManifestURL") as? String,
-              let url = URL(string: s), url.scheme == "http", url.host == "127.0.0.1"
-        else { return nil }
-        return url
-    }
-
-    static var publicKey: CashTreesPWAOtaPublicKey? {
-        guard let b64 = Bundle.main.object(forInfoDictionaryKey: "BeamioQAOtaPublicKey") as? String,
-              let raw = Data(base64Encoded: b64), raw.count == 32
-        else { return nil }
-        return CashTreesPWAOtaPublicKey(keyId: CashTreesPWAOtaVerifier.keyId(of: raw), publicKeyBase64: b64)
-    }
-}
-#endif

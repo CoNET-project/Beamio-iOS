@@ -30,4 +30,12 @@ mkother '        NSLog("ok=%@", ok ? "true" : "false")'
 "$HERE/verify-ios-passcode-no-logging.sh" "$TMP/t" >/dev/null && rc=0 || rc=$?; check "SC-05: a boolean result passes" "$rc" 0
 mkother $'        NSLog(\n            "restore %@ for %@",\n            account, mnemonicText\n        )'
 "$HERE/verify-ios-passcode-no-logging.sh" "$TMP/t" >/dev/null && rc=0 || rc=$?; check "SC-05: a multi-line NSLog passing a mnemonic fails" "$rc" 1
+mkother '        CashTreesAppLog.appLog("restore \(recoveryPhrase)")'
+"$HERE/verify-ios-passcode-no-logging.sh" "$TMP/t" >/dev/null && rc=0 || rc=$?; check "D-10: appLog of a phrase fails" "$rc" 1
+mkother '        CashTreesAppLog.appLogBoot("seed \(mnemonicText)")'
+"$HERE/verify-ios-passcode-no-logging.sh" "$TMP/t" >/dev/null && rc=0 || rc=$?; check "D-10: appLogBoot interpolating a mnemonic fails" "$rc" 1
+mkother '        CashTreesAppLog.appLog("[X] missing Chat PGP secrets in Keychain")'
+"$HERE/verify-ios-passcode-no-logging.sh" "$TMP/t" >/dev/null && rc=0 || rc=$?; check "D-10: appLog with a fixed text passes" "$rc" 0
+mkother '        CashTreesAppLog.logNative("pin=\(userPasscode)")'
+"$HERE/verify-ios-passcode-no-logging.sh" "$TMP/t" >/dev/null && rc=0 || rc=$?; check "D-10: old logNative name still fails" "$rc" 1
 echo "$pass/$total passed"; [[ "$pass" == "$total" ]]

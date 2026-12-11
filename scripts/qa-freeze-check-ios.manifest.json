@@ -1,0 +1,1853 @@
+{
+  "checker": "scripts/qa-freeze-check-ios.py",
+  "manifest_version": "2026-12-08-s23-r1",
+  "project": "Beamio-iOS (CashTrees_iOS 宿主)",
+  "note": "清单与检查器自身的豁免见 scripts/detector-pins.sha256（按 sha 钉住）；检测脚本自身字面量见 detector_exemptions（逐文件逐字面量、sha 钉住）。清单变更须随分支提交并记入回执。",
+  "scope_formal": {
+    "description": "正式构建实际引入的源码依赖图：宿主 App target 源码与资源、工程文件、正式入口脚本及其调用的门禁脚本、锁文件、本地 SDK 包（由 --sdk-root 提供）。冻结门禁以此范围命中数须为 0。",
+    "include": [
+      "CashTrees_iOS/**",
+      "CashTrees_iOS.xcodeproj/**",
+      "scripts/build-ios-formal.sh",
+      "pwa-embed.lock",
+      "pwa-freeze-manifest.json",
+      "scripts/check-voice-v4-sdk-r5.sh",
+      "scripts/pwa-embed-digest.sh",
+      "scripts/pwa-tree-digest.sh",
+      "scripts/verify-ios-prebuild-declared-zip.sh",
+      "scripts/verify-ios-passcode-no-logging.sh",
+      "scripts/verify-ios-webinspector-off.sh",
+      "scripts/verify-ios-console-relay-off.sh",
+      "scripts/verify-ios-qa-marker-off.sh",
+      "scripts/verify-ios-ota-release.sh",
+      "scripts/verify-ios-single-zip.sh",
+      "scripts/ios-gate-exit-map.sh",
+      "scripts/ios-formal-delegation-check.sh",
+      "scripts/ios-formal-root-embed-check.sh"
+    ],
+    "sdk_package": {
+      "description": "pbxproj XCLocalSwiftPackageReference 指向的本地 SPM 包（host-pin 只读树）；--sdk-root 指定。",
+      "include": [
+        "Sources/**",
+        "Package.swift"
+      ]
+    },
+    "dynamic_refs": {
+      "description": "scripts/build-ios-formal.sh 以变量拼接调用的门禁脚本，展开后须全部位于 include。",
+      "scripts/verify-ios-$c-off.sh": [
+        "scripts/verify-ios-webinspector-off.sh",
+        "scripts/verify-ios-console-relay-off.sh",
+        "scripts/verify-ios-qa-marker-off.sh"
+      ]
+    },
+    "external_pinned_gates": {
+      "description": "由 BEAMIO_SHELL_GATE 指向的权威门禁目录（不在本仓库内），以 sha256 钉住（PIN_GATE、PIN_FREEZE、PIN_SINGLE）。本检查器不扫描外部文件，外部文件由其所在仓库的检查器覆盖；本仓库同名副本须与钉住值一致后方可使用。",
+      "files": [
+        "verify-shell-pwa-version.sh",
+        "verify-delegated-freeze.py",
+        "verify-ios-single-zip.sh"
+      ]
+    }
+  },
+  "scope_repo": {
+    "description": "仓库内全部受版本控制的文本文件（含测试、脚本、文档、夹具）。合入拦截与 main 清零以此范围为准。",
+    "include": [
+      "**"
+    ]
+  },
+  "exempt": [
+    {
+      "glob": "*.zip",
+      "reason": "内嵌的共用 PWA ZIP 制品：正文是 PWA 冻结源码的打包结果，由 PWA 线检查器（B1）按冻结源码检查，宿主侧只核 ZIP 的来源 SHA256 与单 ZIP 门禁。本豁免须经 PM 确认。"
+    },
+    {
+      "binary": true,
+      "reason": "二进制文件（含 PNG 等资源）不做文本扫描，只对其路径名做 QA 标识检查（路径命中计入 G10）。"
+    }
+  ],
+  "categories": [
+    {
+      "id": "G5",
+      "name": "QA OTA 端点与测试密钥",
+      "pattern": "CashTreesPWAOtaQA|BeamioQAOta|BEAMIO_QA_OTA|qaCaps|embedded-ota\\.v1"
+    },
+    {
+      "id": "G6",
+      "name": "控制台中继与 Web 检查（QA 专属功能）",
+      "pattern": "CashTreesWebConsole|CashTreesWebInspection|WebConsoleRelay|__CT_CONSOLE_PROXY|setInspectable|isInspectable|consoleLog|relaysPageConsole|webConsoleMessageHandler|web-console-off"
+    },
+    {
+      "id": "G7",
+      "name": "调试深链与 debug 入口",
+      "pattern": "debugLinksEnabled|beamio://debug-|debug-(incoming|decline|answer|end-all|remote-end|incall)|isDebugInCall"
+    },
+    {
+      "id": "G3",
+      "name": "插桩、追踪日志与计时",
+      "pattern": "writeBusyQaBreadcrumb|qaTrail|BeamioQALog|writeQaTrailFile|shellRecordTiming|BeamioCallTiming|call-timing\\.log|qa-call\\.log|voice-qa\\.log|busy-qa-breadcrumb\\.log|qa-breadcrumb|\\[BeamioQA\\]|\\[BeamioVoiceQA\\]|BeamioVoiceQA|BeamioOpenPgpHost\\.diagnostics|qa-voice-relays|\\[CallTiming\\]"
+    },
+    {
+      "id": "G4",
+      "name": "测试钩子、测试替身与故障注入",
+      "pattern": "ForTests\\b|[Tt]est-only|[Tt]est hook|[Tt]est stand-?in|[Tt]est builds? only|fault injection"
+    },
+    {
+      "id": "G1",
+      "name": "构建开关、编译宏、测试环境变量与构建脚本参数",
+      "pattern": "BEAMIO_[A-Z0-9_]*QA[A-Z0-9_]*|BEAMIO_(TEST_HOOKS|ISOLATED_V4_TEST|KEYCHAIN_PHASE|REQUIRE_X19|X19_LINK|MCF3_FIXTURE_DIR|VOICE_END_VECTOR)|QA_(ARGS|LABEL|PLIST|VER|SHA|FILE_SHA|MANIFEST_NOTE|FREEZE_KIND|MANIFEST)|PWA_QA_MANIFEST|ANDROID_QA|PYQA|QA-ONLY|qa_[a-z_]+|build-qa-adhoc"
+    },
+    {
+      "id": "G9",
+      "name": "QA 标记字面量",
+      "pattern": "qa-only-marker|beamio-sdk-qa-only|BEAMIO_QA_BUILD"
+    },
+    {
+      "id": "G2",
+      "name": "QA 专用类型、函数与标识符（前后缀与驼峰形式）",
+      "pattern": "(?<![A-Z])QA(?![a-z])|Qa[A-Z]|(?<![A-Za-z0-9])qa(?=[A-Z_.\\-])"
+    },
+    {
+      "id": "G2w",
+      "name": "单词 qa（独立词）",
+      "pattern": "(?<![A-Za-z0-9])qa(?![A-Za-z0-9])",
+      "exempt_reason": "仅适用于 third_party_allowlist 中逐个列出、且路径与 sha256 均相符的第三方压缩库；其余文件照常计入。",
+      "exempt_allowlist": true
+    },
+    {
+      "id": "G11",
+      "name": "产品源码中的测试替身钩子（进程级静态替换点；依监督 J1508 ⑤ ①，测试须经参数注入，不得留全局静态 seam）",
+      "pattern": "postChatMessageOverride|declineLocalEoa"
+    }
+  ],
+  "path_rule": {
+    "id": "G10",
+    "name": "QA 命名的文件与路径",
+    "pattern": "(?<![A-Z])QA(?![a-z])|Qa[A-Z]|(?<![A-Za-z0-9])qa(?=[A-Z_.\\-])|(?<![A-Za-z0-9])qa(?![A-Za-z0-9])"
+  },
+  "gates": [
+    "G-formal: 正式范围（scope_formal）命中数必须为 0 才可冻结、构建、上传或部署；命中时退出码 1。",
+    "G-repo: 仓库范围（scope_repo）命中数按合入拦截口径报告；main 清零前只做不增加判断（见守则「合入 main 前拦截 QA 代码」）。",
+    "G-negctl: 负控自检（--selftest）：干净合成树须 PASS；按每个类别植入一处标识须 FAIL 且报出该类别。",
+    "G-coverage: 正式入口脚本（scripts/build-ios-formal.sh、pbxproj 阶段脚本）引用的 scripts/ 文件须全部在 scope_formal 中，否则退出码 2。",
+    "G-flags: G1 覆盖全部 BEAMIO_*QA* 与测试环境变量（TEST_HOOKS、ISOLATED_V4_TEST、KEYCHAIN_PHASE、REQUIRE_X19、X19_LINK、MCF3_FIXTURE_DIR、VOICE_END_VECTOR）；不含产品门禁变量（如 BEAMIO_PWA_EXPECTED_ZIP_SHA256、BEAMIO_SHELL_GATE）。",
+    "G-allowlist: 第三方压缩库白名单只列 third_party_allowlist 中的文件，且路径与 sha256 均须相符；内容变化即失效并计入命中。G2w 与随机编码串跳过只对白名单文件生效。",
+    "G-blob: 编码串跳过只对白名单文件生效，跳过次数须在回执中逐文件列出。",
+    "G-detector-exemptions: 检测脚本自身 QA 标识须在 detector_exemptions 逐字面量登记且 sha/count 相符；命中数等于登记数；错 sha、增减字面量、产品文件入豁免须被抓住。"
+  ],
+  "blob_skip": {
+    "description": "仅适用于 third_party_allowlist 中逐个列出、且路径与 sha256 均相符的第三方压缩库：其中长度至少 40、含数字、不含下划线或连字符的连续字母数字串视为随机编码串，跳过并计数。其他文件不适用。",
+    "min_len": 40,
+    "requires_digit": true,
+    "forbid_chars": "_-",
+    "only_allowlisted": true
+  },
+  "third_party_allowlist": [
+    {
+      "label": "SDK:Sources/ConetChatSDK/Resources/ChatCrypto/ethers.umd.min.js",
+      "sha256": "9a85a5aa81305f85e6546452fd2093a8a68932bed3cec4f6491e4d031a90bc95",
+      "bytes": 522095,
+      "source_commit": "030ebc9641320440cb45d3e338fda56715e4f987 (chat-sdk-ios host-pin)",
+      "reason": "第三方压缩库 ethers（UMD minified）；允许项：G2w 独立词 qa 与随机编码串跳过。"
+    },
+    {
+      "label": "SDK:Sources/ConetChatSDK/Resources/ChatCrypto/openpgp.min.js",
+      "sha256": "46d3e5b6bfe4f0d19b44fd3aa826ac1c67174e95a97be082a3982160b6caae4e",
+      "bytes": 393474,
+      "source_commit": "030ebc9641320440cb45d3e338fda56715e4f987 (chat-sdk-ios host-pin)",
+      "reason": "第三方压缩库 openpgp（minified）；允许项：G2w 独立词 qa（压缩变量名）与随机编码串跳过。"
+    }
+  ],
+  "detector_exemptions": {
+    "version": 1,
+    "note": "逐文件逐字面量豁免（口径A）：检测脚本与负断言测试/夹具；sha256 钉住文件内容；命中数须等于登记数。",
+    "scope": [
+      "CashTrees_iOSTests/BeamioExternalURLTests.swift",
+      "CashTrees_iOSTests/CashTreesAppLogGateTests.swift",
+      "CashTrees_iOSTests/CashTreesPWAColdStartTests.swift",
+      "CashTrees_iOSTests/CashTreesPWAOtaTestSupport.swift",
+      "CashTrees_iOSTests/CashTreesPWASignedOtaSpecTests.swift",
+      "CashTrees_iOSTests/CashTreesPWASignedOtaTests.swift",
+      "CashTrees_iOSTests/CashTreesSecureKeyFieldTests.swift",
+      "CashTrees_iOSTests/CashTreesWebInspectionTests.swift",
+      "CashTrees_iOSTests/Fixtures/ota-manifest-v2-r1/vectors.json",
+      "CashTrees_iOSTests/Fixtures/voice-v4/CONTRACT-V4.md",
+      "CashTrees_iOSTests/Fixtures/voice-v4/SHA256SUMS",
+      "CashTrees_iOSTests/Fixtures/voice-v4/fixtures/native-accept-inner.json",
+      "CashTrees_iOSTests/Fixtures/voice-v4/fixtures/test-only-pgp.json",
+      "CashTrees_iOSTests/Fixtures/voice-v4/generate.mjs",
+      "CashTrees_iOSTests/Fixtures/voice-v4/vectors/ephemeral/pgp-cross-language.json",
+      "CashTrees_iOSTests/Fixtures/voice-v4/vectors/hello/capability.json",
+      "CashTrees_iOSTests/Fixtures/voice-v4/vectors/lifecycle/cvc2-bytes.json",
+      "CashTrees_iOSTests/Fixtures/voice-v4/vectors/lifecycle/native-bridge-r5.json",
+      "CashTrees_iOSTests/PwaWalletSyncBridgeTests.swift",
+      "CashTrees_iOSTests/PwaWalletSyncSdkWiringTests.swift",
+      "CashTrees_iOSTests/ShellRecordWindowTests.swift",
+      "CashTrees_iOSTests/TestSupportSdkState.swift",
+      "CashTrees_iOSTests/VOICE_V4_TEST_ENV.md",
+      "CashTrees_iOSTests/VoiceHostPointerGate.swift",
+      "CashTrees_iOSTests/VoiceV4ContractTests.swift",
+      "CashTrees_iOSUITests/ApplyUpdateUITests.swift",
+      "CashTrees_iOSUITests/ChatSdkAcceptUITests.swift",
+      "CashTrees_iOSUITests/DeviceControlUITests.swift",
+      "CashTrees_iOSUITests/DialTimingUITests.swift",
+      "CashTrees_iOSUITests/IncomingActionUITests.swift",
+      "CashTrees_iOSUITests/LockScreenVideoUITests.swift",
+      "CashTrees_iOSUITests/SnapUITests.swift",
+      "scripts/build-ios-formal.sh",
+      "scripts/ios-formal-root-embed-check.sh",
+      "scripts/syncEmbeddedPwaZipToNativeShells.sh",
+      "scripts/test-ios-export-options.sh",
+      "scripts/test-ios-formal-delegation.sh",
+      "scripts/test-ios-formal-root-embed.sh",
+      "scripts/test-ios-gate-exit-map.sh",
+      "scripts/verify-ios-console-relay-off.sh",
+      "scripts/verify-ios-ota-release.sh",
+      "scripts/verify-ios-passcode-no-logging.sh",
+      "scripts/verify-ios-qa-marker-off.sh",
+      "scripts/verify-ios-webinspector-off.sh",
+      "scripts/verify-shell-pwa-version.sh",
+      "scripts/voice-v4-pwa-peer.test.ts",
+      "scripts/voice-v4-si-loopback.cjs"
+    ],
+    "files": [
+      {
+        "path": "CashTrees_iOSTests/BeamioExternalURLTests.swift",
+        "sha256": "13bf903472d3f08d47748600e8e8cb5e2398ba72096d78e67d7f19a04c0855c1",
+        "reason": "口径A：负断言测试/夹具自身禁用字面量",
+        "entries": [
+          {
+            "line": 48,
+            "pattern": "G6",
+            "match": "consoleLog",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          }
+        ]
+      },
+      {
+        "path": "CashTrees_iOSTests/CashTreesAppLogGateTests.swift",
+        "sha256": "882c70dea3f8c0f6a1bb1b00b3a100dab48d64fc4023fd2e030c056187f6842d",
+        "reason": "口径A：负断言测试/夹具自身禁用字面量",
+        "entries": [
+          {
+            "line": 4,
+            "pattern": "G2",
+            "match": "QA",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 4,
+            "pattern": "G6",
+            "match": "consoleLog",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 8,
+            "pattern": "G6",
+            "match": "consoleLog",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 9,
+            "pattern": "G6",
+            "match": "consoleLog",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 10,
+            "pattern": "G6",
+            "match": "consoleLog",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          }
+        ]
+      },
+      {
+        "path": "CashTrees_iOSTests/CashTreesPWAColdStartTests.swift",
+        "sha256": "cd9e4633aa13d367d74e4629f4cc2170aea950272165dc6492cc14bc8e2e7b90",
+        "reason": "口径A：负断言测试/夹具自身禁用字面量",
+        "entries": [
+          {
+            "line": 139,
+            "pattern": "G2",
+            "match": "QA",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 142,
+            "pattern": "G2",
+            "match": "qa",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 142,
+            "pattern": "G2w",
+            "match": "qa",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 143,
+            "pattern": "G2",
+            "match": "qa",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 143,
+            "pattern": "G2w",
+            "match": "qa",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 149,
+            "pattern": "G2",
+            "match": "qa",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 149,
+            "pattern": "G2w",
+            "match": "qa",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          }
+        ]
+      },
+      {
+        "path": "CashTrees_iOSTests/CashTreesPWAOtaTestSupport.swift",
+        "sha256": "28b54c167e03d12caeb9616cc90d0fd4e2e95b2b75ea566dccf162ce5e6571b2",
+        "reason": "口径A：负断言测试/夹具自身禁用字面量",
+        "entries": [
+          {
+            "line": 5,
+            "pattern": "G4",
+            "match": "Test-only",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          }
+        ]
+      },
+      {
+        "path": "CashTrees_iOSTests/CashTreesPWASignedOtaSpecTests.swift",
+        "sha256": "35352a39086cd722db7a7fa26bf888e0b17a35b2a84172867691a473fd338ab4",
+        "reason": "口径A：负断言测试/夹具自身禁用字面量",
+        "entries": [
+          {
+            "line": 9,
+            "pattern": "G4",
+            "match": "test-only",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          }
+        ]
+      },
+      {
+        "path": "CashTrees_iOSTests/CashTreesPWASignedOtaTests.swift",
+        "sha256": "e86d96f0dce569fdcf8ac7f9bb958fa020400d626181e5e08ab69a9b7896cee9",
+        "reason": "口径A：负断言测试/夹具自身禁用字面量",
+        "entries": [
+          {
+            "line": 91,
+            "pattern": "G2",
+            "match": "QA",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 92,
+            "pattern": "G2",
+            "match": "QaT",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          }
+        ]
+      },
+      {
+        "path": "CashTrees_iOSTests/CashTreesSecureKeyFieldTests.swift",
+        "sha256": "07d63a956cd15cc2985d82638685a929c032e9c69704ae5c20a587af44ac43e2",
+        "reason": "口径A：负断言测试/夹具自身禁用字面量",
+        "entries": [
+          {
+            "line": 19,
+            "pattern": "G2",
+            "match": "qa",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 19,
+            "pattern": "G2w",
+            "match": "qa",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          }
+        ]
+      },
+      {
+        "path": "CashTrees_iOSTests/CashTreesWebInspectionTests.swift",
+        "sha256": "42ab4f2d53284ea79da32177ac4a0e6f568f45ec407724799700f1b9e633d8c2",
+        "reason": "口径A：负断言测试/夹具自身禁用字面量",
+        "entries": [
+          {
+            "line": 6,
+            "pattern": "G6",
+            "match": "setInspectable",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 7,
+            "pattern": "G6",
+            "match": "CashTreesWebInspection",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 10,
+            "pattern": "G6",
+            "match": "isInspectable",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          }
+        ]
+      },
+      {
+        "path": "CashTrees_iOSTests/Fixtures/ota-manifest-v2-r1/vectors.json",
+        "sha256": "747abad22e97da707d45684ec6078fc0abab354405dc7cf228b6d8a4538b8031",
+        "reason": "口径A：负断言测试/夹具自身禁用字面量",
+        "entries": [
+          {
+            "line": 33,
+            "pattern": "G2",
+            "match": "QaM",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 35,
+            "pattern": "G2",
+            "match": "QaM",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 41,
+            "pattern": "G2",
+            "match": "QaM",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 58,
+            "pattern": "G2",
+            "match": "QaM",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 75,
+            "pattern": "G2",
+            "match": "QaM",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 126,
+            "pattern": "G2",
+            "match": "QaM",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 143,
+            "pattern": "G2",
+            "match": "QaM",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 177,
+            "pattern": "G2",
+            "match": "QaM",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 245,
+            "pattern": "G2",
+            "match": "QaM",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 264,
+            "pattern": "G2",
+            "match": "QaM",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 281,
+            "pattern": "G2",
+            "match": "QaM",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 298,
+            "pattern": "G2",
+            "match": "QaM",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 315,
+            "pattern": "G2",
+            "match": "QaM",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 332,
+            "pattern": "G2",
+            "match": "QaM",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 349,
+            "pattern": "G2",
+            "match": "QaM",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          }
+        ]
+      },
+      {
+        "path": "CashTrees_iOSTests/Fixtures/voice-v4/CONTRACT-V4.md",
+        "sha256": "2ec9fd27dc18c2bd15978f61c6d1e59fb2e1f6669d2df7c29f6bc469f7952741",
+        "reason": "口径A：负断言测试/夹具自身禁用字面量",
+        "entries": [
+          {
+            "line": 85,
+            "pattern": "G2",
+            "match": "QA",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 123,
+            "pattern": "G2",
+            "match": "QA",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          }
+        ]
+      },
+      {
+        "path": "CashTrees_iOSTests/Fixtures/voice-v4/SHA256SUMS",
+        "sha256": "3d44fc490d54df3d9e019dcdf0157d3aea20ae520a8edfd556876862a7e5e489",
+        "reason": "口径A：负断言测试/夹具自身禁用字面量",
+        "entries": [
+          {
+            "line": 15,
+            "pattern": "G4",
+            "match": "test-only",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          }
+        ]
+      },
+      {
+        "path": "CashTrees_iOSTests/Fixtures/voice-v4/fixtures/native-accept-inner.json",
+        "sha256": "16ff0f5ad403910ee8cfdc56ed62bf3c020333b49e1563511d6f2ccac9f45155",
+        "reason": "口径A：负断言测试/夹具自身禁用字面量",
+        "entries": [
+          {
+            "line": 3,
+            "pattern": "G2",
+            "match": "QA",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 3,
+            "pattern": "G2",
+            "match": "QaC",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 3,
+            "pattern": "G2",
+            "match": "QaN",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          }
+        ]
+      },
+      {
+        "path": "CashTrees_iOSTests/Fixtures/voice-v4/fixtures/test-only-pgp.json",
+        "sha256": "f46991df7095663dde42d5a8597940a1c4ccefaa4b8ea400c6efa3dece4a8599",
+        "reason": "口径A：负断言测试/夹具自身禁用字面量",
+        "entries": [
+          {
+            "line": 9,
+            "pattern": "G4",
+            "match": "test-only",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 16,
+            "pattern": "G4",
+            "match": "test-only",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 23,
+            "pattern": "G4",
+            "match": "test-only",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 30,
+            "pattern": "G4",
+            "match": "test-only",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          }
+        ]
+      },
+      {
+        "path": "CashTrees_iOSTests/Fixtures/voice-v4/generate.mjs",
+        "sha256": "43a8542c8e258d7d1ccd0ddff98784eecabecd146a799bed6e3acd05215dd7fb",
+        "reason": "口径A：负断言测试/夹具自身禁用字面量",
+        "entries": [
+          {
+            "line": 13,
+            "pattern": "G4",
+            "match": "test-only",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 104,
+            "pattern": "G2",
+            "match": "qa",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 104,
+            "pattern": "G2w",
+            "match": "qa",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 105,
+            "pattern": "G2",
+            "match": "qa",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 105,
+            "pattern": "G2w",
+            "match": "qa",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 108,
+            "pattern": "G2",
+            "match": "qa",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 108,
+            "pattern": "G2w",
+            "match": "qa",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 113,
+            "pattern": "G2w",
+            "match": "qa",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 115,
+            "pattern": "G2w",
+            "match": "qa",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 156,
+            "pattern": "G4",
+            "match": "test-only",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 300,
+            "pattern": "G4",
+            "match": "test-only",
+            "count": 2,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          }
+        ]
+      },
+      {
+        "path": "CashTrees_iOSTests/Fixtures/voice-v4/vectors/ephemeral/pgp-cross-language.json",
+        "sha256": "7b550cb276fe331e1906542724fdc8f97436f897fb2535649d05defc4b73c756",
+        "reason": "口径A：负断言测试/夹具自身禁用字面量",
+        "entries": [
+          {
+            "line": 11,
+            "pattern": "G4",
+            "match": "test-only",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 20,
+            "pattern": "G4",
+            "match": "test-only",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 29,
+            "pattern": "G4",
+            "match": "test-only",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 38,
+            "pattern": "G4",
+            "match": "test-only",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          }
+        ]
+      },
+      {
+        "path": "CashTrees_iOSTests/Fixtures/voice-v4/vectors/hello/capability.json",
+        "sha256": "9ab6dd22a27c43662650ffc16882dbaba3d3f3c5638f9d67c67fb91098a0ae7f",
+        "reason": "口径A：负断言测试/夹具自身禁用字面量",
+        "entries": [
+          {
+            "line": 60,
+            "pattern": "G2w",
+            "match": "qa",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 84,
+            "pattern": "G2",
+            "match": "qa",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 113,
+            "pattern": "G2w",
+            "match": "qa",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 135,
+            "pattern": "G2",
+            "match": "qa",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 180,
+            "pattern": "G2",
+            "match": "qa",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 180,
+            "pattern": "G2w",
+            "match": "qa",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 310,
+            "pattern": "G2w",
+            "match": "qa",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 374,
+            "pattern": "G2w",
+            "match": "qa",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          }
+        ]
+      },
+      {
+        "path": "CashTrees_iOSTests/Fixtures/voice-v4/vectors/lifecycle/cvc2-bytes.json",
+        "sha256": "6b629a88a4c319d0e47b74a0882a25a655722dcc4b619dc79282ed3d1ac6b820",
+        "reason": "口径A：负断言测试/夹具自身禁用字面量",
+        "entries": [
+          {
+            "line": 309,
+            "pattern": "G2",
+            "match": "QA",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          }
+        ]
+      },
+      {
+        "path": "CashTrees_iOSTests/Fixtures/voice-v4/vectors/lifecycle/native-bridge-r5.json",
+        "sha256": "b24947f98e25b00c28cbc4192c49bc7b3b6b769e44285a7c915f992031527b6d",
+        "reason": "口径A：负断言测试/夹具自身禁用字面量",
+        "entries": [
+          {
+            "line": 2,
+            "pattern": "G4",
+            "match": "test-only",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 85,
+            "pattern": "G2",
+            "match": "QA",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 85,
+            "pattern": "G2",
+            "match": "QaT",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 85,
+            "pattern": "G2",
+            "match": "QaI",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          }
+        ]
+      },
+      {
+        "path": "CashTrees_iOSTests/PwaWalletSyncBridgeTests.swift",
+        "sha256": "b565c81a7b2fef7ce5ced60b6dac84e49ad7017d4f5a893754ca9839daa47575",
+        "reason": "口径A：负断言测试/夹具自身禁用字面量",
+        "entries": [
+          {
+            "line": 560,
+            "pattern": "G6",
+            "match": "consoleLog",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          }
+        ]
+      },
+      {
+        "path": "CashTrees_iOSTests/PwaWalletSyncSdkWiringTests.swift",
+        "sha256": "884bb9e5c5c7a64417109620fc93d11c7734abe70d21ce0bfa6495b37663fe03",
+        "reason": "口径A：负断言测试/夹具自身禁用字面量",
+        "entries": [
+          {
+            "line": 79,
+            "pattern": "G1",
+            "match": "BEAMIO_TEST_HOOKS",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 79,
+            "pattern": "G4",
+            "match": "Test builds only",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          }
+        ]
+      },
+      {
+        "path": "CashTrees_iOSTests/ShellRecordWindowTests.swift",
+        "sha256": "54766107921903254219b85e0ff1751936ca5dd1e8975f70d2a860499fb38756",
+        "reason": "口径A：负断言测试/夹具自身禁用字面量",
+        "entries": [
+          {
+            "line": 1,
+            "pattern": "G1",
+            "match": "BEAMIO_TEST_HOOKS",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          }
+        ]
+      },
+      {
+        "path": "CashTrees_iOSTests/TestSupportSdkState.swift",
+        "sha256": "b52e845cfef74150ba0e6bb29d51fe93ab7ebfd27fdb2b7031c01ff37e0055fd",
+        "reason": "口径A：负断言测试/夹具自身禁用字面量",
+        "entries": [
+          {
+            "line": 55,
+            "pattern": "G3",
+            "match": "BeamioOpenPgpHost.diagnostics",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 122,
+            "pattern": "G3",
+            "match": "BeamioOpenPgpHost.diagnostics",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 123,
+            "pattern": "G3",
+            "match": "BeamioOpenPgpHost.diagnostics",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          }
+        ]
+      },
+      {
+        "path": "CashTrees_iOSTests/VOICE_V4_TEST_ENV.md",
+        "sha256": "601d7aa93ef8a5f3873b7a7e9720ee4c8f2d42d60176b000b1a348791c6ff088",
+        "reason": "口径A：负断言测试/夹具自身禁用字面量",
+        "entries": [
+          {
+            "line": 10,
+            "pattern": "G1",
+            "match": "BEAMIO_ISOLATED_V4_TEST",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 21,
+            "pattern": "G1",
+            "match": "BEAMIO_TEST_HOOKS",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 26,
+            "pattern": "G1",
+            "match": "BEAMIO_TEST_HOOKS",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 29,
+            "pattern": "G1",
+            "match": "BEAMIO_ISOLATED_V4_TEST",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 33,
+            "pattern": "G4",
+            "match": "test-only",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          }
+        ]
+      },
+      {
+        "path": "CashTrees_iOSTests/VoiceHostPointerGate.swift",
+        "sha256": "24a4cb2d1bec1d2bba502866b541df5d8ef7e5aae5671bc24dd1feb8525fc806",
+        "reason": "口径A：负断言测试/夹具自身禁用字面量",
+        "entries": [
+          {
+            "line": 6,
+            "pattern": "G4",
+            "match": "Test-only",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          }
+        ]
+      },
+      {
+        "path": "CashTrees_iOSTests/VoiceV4ContractTests.swift",
+        "sha256": "6f44b397433c01bdae92ad132bee709e00e4aca056b31a8c1d2d900176f45817",
+        "reason": "口径A：负断言测试/夹具自身禁用字面量",
+        "entries": [
+          {
+            "line": 749,
+            "pattern": "G1",
+            "match": "BEAMIO_ISOLATED_V4_TEST",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 753,
+            "pattern": "G4",
+            "match": "test-only",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 843,
+            "pattern": "G1",
+            "match": "BEAMIO_TEST_HOOKS",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 846,
+            "pattern": "G1",
+            "match": "BEAMIO_ISOLATED_V4_TEST",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 1161,
+            "pattern": "G4",
+            "match": "test-only",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          }
+        ]
+      },
+      {
+        "path": "CashTrees_iOSUITests/ApplyUpdateUITests.swift",
+        "sha256": "b01be5e9d009bdc365150108b07ed7186e74942a635a0ac10d0f6340ba6889e1",
+        "reason": "口径A：负断言测试/夹具自身禁用字面量",
+        "entries": [
+          {
+            "line": 3,
+            "pattern": "G2",
+            "match": "QA",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          }
+        ]
+      },
+      {
+        "path": "CashTrees_iOSUITests/ChatSdkAcceptUITests.swift",
+        "sha256": "119cf3eef74484096cc99c959f31ef4148727f0dc2eac584c917c1e081e6d54f",
+        "reason": "口径A：负断言测试/夹具自身禁用字面量",
+        "entries": [
+          {
+            "line": 3,
+            "pattern": "G2",
+            "match": "QA",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          }
+        ]
+      },
+      {
+        "path": "CashTrees_iOSUITests/DeviceControlUITests.swift",
+        "sha256": "6adc05b4862e945250b37c4e87b6e4c79d7b9513f80f6314d1bcd213c74bc345",
+        "reason": "口径A：负断言测试/夹具自身禁用字面量",
+        "entries": [
+          {
+            "line": 3,
+            "pattern": "G2",
+            "match": "QA",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 9,
+            "pattern": "G2",
+            "match": "QA",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 18,
+            "pattern": "G2",
+            "match": "QA",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          },
+          {
+            "line": 77,
+            "pattern": "G2",
+            "match": "QA",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          }
+        ]
+      },
+      {
+        "path": "CashTrees_iOSUITests/DialTimingUITests.swift",
+        "sha256": "ee395f0bf46665403b715de4f630a096df0c6c719e6eb657e9924117ec6eee07",
+        "reason": "口径A：负断言测试/夹具自身禁用字面量",
+        "entries": [
+          {
+            "line": 3,
+            "pattern": "G2",
+            "match": "QA",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          }
+        ]
+      },
+      {
+        "path": "CashTrees_iOSUITests/IncomingActionUITests.swift",
+        "sha256": "5d763b07dfb1ed84863dd0414b9c971cd9e84003c573b1bda88c50f8ab7ab90a",
+        "reason": "口径A：负断言测试/夹具自身禁用字面量",
+        "entries": [
+          {
+            "line": 3,
+            "pattern": "G2",
+            "match": "QA",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          }
+        ]
+      },
+      {
+        "path": "CashTrees_iOSUITests/LockScreenVideoUITests.swift",
+        "sha256": "9b3819254dcaf9bfd1d7e2a8067bbf62333246bbbc0e70cbf7527b83a122717c",
+        "reason": "口径A：负断言测试/夹具自身禁用字面量",
+        "entries": [
+          {
+            "line": 3,
+            "pattern": "G2",
+            "match": "QA",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          }
+        ]
+      },
+      {
+        "path": "CashTrees_iOSUITests/SnapUITests.swift",
+        "sha256": "4daad65199b21ebe3e68347f001437a266976a26e1eac3112c6b85070bf3faf7",
+        "reason": "口径A：负断言测试/夹具自身禁用字面量",
+        "entries": [
+          {
+            "line": 3,
+            "pattern": "G2",
+            "match": "QA",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具自身禁用字面量"
+          }
+        ]
+      },
+      {
+        "path": "scripts/build-ios-formal.sh",
+        "sha256": "a999d9caca475438d79b85d46e2ed078117ee229ad73322d035eaab300a747b4",
+        "reason": "口径A：门禁/检测脚本自身禁用字面量",
+        "entries": [
+          {
+            "line": 151,
+            "pattern": "G2",
+            "match": "qa",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 151,
+            "pattern": "G2w",
+            "match": "qa",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 209,
+            "pattern": "G2",
+            "match": "qa",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 209,
+            "pattern": "G2w",
+            "match": "qa",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          }
+        ]
+      },
+      {
+        "path": "scripts/ios-formal-root-embed-check.sh",
+        "sha256": "316b63fcdebec092299c3b0164c63cd278141679628d7162f0c45902aacde289",
+        "reason": "口径A：门禁/检测脚本自身禁用字面量",
+        "entries": [
+          {
+            "line": 36,
+            "pattern": "G2",
+            "match": "qa",
+            "count": 1,
+            "reason": "口径A：检测脚本拒绝非正式 classification 字面量"
+          },
+          {
+            "line": 36,
+            "pattern": "G2w",
+            "match": "qa",
+            "count": 1,
+            "reason": "口径A：检测脚本拒绝非正式 classification 字面量"
+          },
+          {
+            "line": 85,
+            "pattern": "G2w",
+            "match": "qa",
+            "count": 1,
+            "reason": "口径A：检测脚本拒绝非正式 freeze_kind 的子串检查"
+          }
+        ]
+      },
+      {
+        "path": "scripts/test-ios-export-options.sh",
+        "sha256": "dc65af189d63180769e72e5a87392e5ae15f0bde0f11984ca5e3849dd0170737",
+        "reason": "口径A：门禁/检测脚本自身禁用字面量",
+        "entries": [
+          {
+            "line": 32,
+            "pattern": "G2w",
+            "match": "qa",
+            "count": 2,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 33,
+            "pattern": "G2w",
+            "match": "qa",
+            "count": 2,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 34,
+            "pattern": "G2w",
+            "match": "qa",
+            "count": 2,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          }
+        ]
+      },
+      {
+        "path": "scripts/test-ios-formal-delegation.sh",
+        "sha256": "4738ffa11251cb615c38a54702a8d015cc5f43076da52beec74b945b22d53532",
+        "reason": "口径A：门禁/检测脚本自身禁用字面量",
+        "entries": [
+          {
+            "line": 14,
+            "pattern": "G2",
+            "match": "qa",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 14,
+            "pattern": "G2w",
+            "match": "qa",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 34,
+            "pattern": "G2",
+            "match": "qa",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 34,
+            "pattern": "G2w",
+            "match": "qa",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          }
+        ]
+      },
+      {
+        "path": "scripts/test-ios-formal-root-embed.sh",
+        "sha256": "964f978c7e16fcf3cf1c55b79b1d6c3c3f15f1844bb2203895ce23e5d5f9c7b2",
+        "reason": "口径A：负断言测试/夹具",
+        "entries": [
+          {
+            "line": 79,
+            "pattern": "G2",
+            "match": "qa",
+            "count": 2,
+            "reason": "口径A：负断言测试/夹具"
+          },
+          {
+            "line": 79,
+            "pattern": "G2w",
+            "match": "qa",
+            "count": 2,
+            "reason": "口径A：负断言测试/夹具"
+          },
+          {
+            "line": 80,
+            "pattern": "G2",
+            "match": "qa",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具"
+          },
+          {
+            "line": 80,
+            "pattern": "G2w",
+            "match": "qa",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具"
+          },
+          {
+            "line": 88,
+            "pattern": "G2",
+            "match": "qa",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具"
+          },
+          {
+            "line": 88,
+            "pattern": "G2w",
+            "match": "qa",
+            "count": 1,
+            "reason": "口径A：负断言测试/夹具"
+          }
+        ]
+      },
+      {
+        "path": "scripts/test-ios-gate-exit-map.sh",
+        "sha256": "9aa2d1a67c2b63a974d5209a2f51d3dff8f2bd45870b3bdf2620220d938d87bf",
+        "reason": "口径A：门禁/检测脚本自身禁用字面量",
+        "entries": [
+          {
+            "line": 14,
+            "pattern": "G2w",
+            "match": "qa",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          }
+        ]
+      },
+      {
+        "path": "scripts/verify-ios-console-relay-off.sh",
+        "sha256": "ac0c3c3a6962eb1bcc78f69fd8bc96f45223060d00926bdf11b4c09b5d8bee3b",
+        "reason": "口径A：门禁/检测脚本自身禁用字面量",
+        "entries": [
+          {
+            "line": 3,
+            "pattern": "G1",
+            "match": "BEAMIO_QA",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 3,
+            "pattern": "G2",
+            "match": "QA",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 3,
+            "pattern": "G6",
+            "match": "CashTreesWebConsole",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 3,
+            "pattern": "G6",
+            "match": "__CT_CONSOLE_PROXY",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 9,
+            "pattern": "G6",
+            "match": "__CT_CONSOLE_PROXY",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          }
+        ]
+      },
+      {
+        "path": "scripts/verify-ios-ota-release.sh",
+        "sha256": "0ce2ecdaf2aa3c5351729a228a7b93f1c8e315109be5cb6e9c7228e0beac5917",
+        "reason": "口径A：门禁/检测脚本自身禁用字面量",
+        "entries": [
+          {
+            "line": 3,
+            "pattern": "G2",
+            "match": "QA",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 4,
+            "pattern": "G1",
+            "match": "BEAMIO_QA_OTA",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 4,
+            "pattern": "G2",
+            "match": "QA",
+            "count": 2,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 4,
+            "pattern": "G5",
+            "match": "BEAMIO_QA_OTA",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 22,
+            "pattern": "G2",
+            "match": "QA",
+            "count": 3,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 22,
+            "pattern": "G5",
+            "match": "BeamioQAOta",
+            "count": 2,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 22,
+            "pattern": "G5",
+            "match": "CashTreesPWAOtaQA",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 22,
+            "pattern": "G5",
+            "match": "embedded-ota.v1",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 35,
+            "pattern": "G2",
+            "match": "QA",
+            "count": 2,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 35,
+            "pattern": "G5",
+            "match": "BeamioQAOta",
+            "count": 2,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 44,
+            "pattern": "G2",
+            "match": "QA",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          }
+        ]
+      },
+      {
+        "path": "scripts/verify-ios-passcode-no-logging.sh",
+        "sha256": "9cdff1a3ac76b39d5879c19837ef76e1abf0ce52849eada663778bb000ebcd7f",
+        "reason": "口径A：门禁/检测脚本自身禁用字面量",
+        "entries": [
+          {
+            "line": 13,
+            "pattern": "G2",
+            "match": "QA",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 13,
+            "pattern": "G2",
+            "match": "qa",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 13,
+            "pattern": "G3",
+            "match": "BeamioQALog",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 13,
+            "pattern": "G3",
+            "match": "qaTrail",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 19,
+            "pattern": "G2",
+            "match": "QA",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 19,
+            "pattern": "G2",
+            "match": "qa",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 19,
+            "pattern": "G3",
+            "match": "BeamioQALog",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 19,
+            "pattern": "G3",
+            "match": "qaTrail",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 25,
+            "pattern": "G2",
+            "match": "QA",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 25,
+            "pattern": "G2",
+            "match": "qa",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 25,
+            "pattern": "G3",
+            "match": "BeamioQALog",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 25,
+            "pattern": "G3",
+            "match": "qaTrail",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          }
+        ]
+      },
+      {
+        "path": "scripts/verify-ios-qa-marker-off.sh",
+        "sha256": "10d7398b355872c5ee04da5aaf9c596dac4743412234db50a931e99a2f442bca",
+        "reason": "口径A：门禁/检测脚本自身禁用字面量",
+        "entries": [
+          {
+            "line": 2,
+            "pattern": "G2",
+            "match": "QA",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 3,
+            "pattern": "G1",
+            "match": "BEAMIO_QA_BUILD",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 3,
+            "pattern": "G2",
+            "match": "QA",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 3,
+            "pattern": "G2",
+            "match": "qa",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 3,
+            "pattern": "G2w",
+            "match": "qa",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 3,
+            "pattern": "G9",
+            "match": "BEAMIO_QA_BUILD",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 3,
+            "pattern": "G9",
+            "match": "beamio-sdk-qa-only",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 4,
+            "pattern": "G2",
+            "match": "qa",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 4,
+            "pattern": "G2w",
+            "match": "qa",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 4,
+            "pattern": "G9",
+            "match": "beamio-sdk-qa-only",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 5,
+            "pattern": "G2",
+            "match": "qa",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 5,
+            "pattern": "G2w",
+            "match": "qa",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 8,
+            "pattern": "G2",
+            "match": "qa",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 8,
+            "pattern": "G2w",
+            "match": "qa",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 9,
+            "pattern": "G2",
+            "match": "qa",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 9,
+            "pattern": "G2w",
+            "match": "qa",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 9,
+            "pattern": "G9",
+            "match": "beamio-sdk-qa-only",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 15,
+            "pattern": "G2",
+            "match": "qa",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 15,
+            "pattern": "G2w",
+            "match": "qa",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 18,
+            "pattern": "G2",
+            "match": "qa",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 18,
+            "pattern": "G2w",
+            "match": "qa",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 19,
+            "pattern": "G2",
+            "match": "QA",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 19,
+            "pattern": "G2",
+            "match": "qa",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 19,
+            "pattern": "G2w",
+            "match": "qa",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          }
+        ]
+      },
+      {
+        "path": "scripts/verify-ios-webinspector-off.sh",
+        "sha256": "5b745f8e2ca6b804a100fdfb90ca4d7296a363d22ebbba8149cad431e499eef5",
+        "reason": "口径A：门禁/检测脚本自身禁用字面量",
+        "entries": [
+          {
+            "line": 2,
+            "pattern": "G6",
+            "match": "setInspectable",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 3,
+            "pattern": "G1",
+            "match": "BEAMIO_QA",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 3,
+            "pattern": "G2",
+            "match": "QA",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 3,
+            "pattern": "G6",
+            "match": "CashTreesWebInspection",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 3,
+            "pattern": "G6",
+            "match": "isInspectable",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 4,
+            "pattern": "G1",
+            "match": "BEAMIO_QA",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 4,
+            "pattern": "G2",
+            "match": "QA",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 13,
+            "pattern": "G6",
+            "match": "setInspectable",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 14,
+            "pattern": "G6",
+            "match": "setInspectable",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 18,
+            "pattern": "G6",
+            "match": "setInspectable",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          }
+        ]
+      },
+      {
+        "path": "scripts/voice-v4-pwa-peer.test.ts",
+        "sha256": "3e1fd3733814743feb3fa0e9618bd4f5cc00c523d8bf55d431c2f589323110e3",
+        "reason": "口径A：门禁/检测脚本自身禁用字面量",
+        "entries": [
+          {
+            "line": 27,
+            "pattern": "G4",
+            "match": "test-only",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          }
+        ]
+      },
+      {
+        "path": "scripts/voice-v4-si-loopback.cjs",
+        "sha256": "c77b18670c290c14be86ba69218c478fd59a920d54d477751938e14adc4c0cc2",
+        "reason": "口径A：门禁/检测脚本自身禁用字面量",
+        "entries": [
+          {
+            "line": 1,
+            "pattern": "G4",
+            "match": "Test-only",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          },
+          {
+            "line": 85,
+            "pattern": "G4",
+            "match": "test-only",
+            "count": 1,
+            "reason": "口径A：门禁/检测脚本自身禁用字面量"
+          }
+        ]
+      }
+    ]
+  }
+}

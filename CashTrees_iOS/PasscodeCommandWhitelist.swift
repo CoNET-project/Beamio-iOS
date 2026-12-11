@@ -6,12 +6,6 @@ import Foundation
 enum PasscodeCommandWhitelist {
     /// The allowed fields of each passcode command, including the envelope fields `type` and `reqId`.
     static let fieldsByCommand: [String: Set<String>] = [
-        "passcodeProvision": ["type", "reqId", "eoa", "phrase", "passcode"],
-        "passcodeUnlock": ["type", "reqId", "eoa", "passcode"],
-        "passcodeChange": ["type", "reqId", "eoa", "oldPasscode", "newPasscode"],
-        "passcodeDisable": ["type", "reqId", "eoa", "passcode"],
-        "nativeRepairProvide": ["type", "reqId", "eoa", "phrase", "passcode", "requestReqId"],
-        "passcodeStatus": ["type", "reqId", "eoa"],
         // Same-identity check after a UI unlock: answers {match}; only the eoa is read.
         "nativeIdentityCheck": ["type", "reqId", "eoa"],
         // Page -> native: the UI lock. Only `locked: true` acts (BeamioPasscodeSession.uiLock), nothing else.

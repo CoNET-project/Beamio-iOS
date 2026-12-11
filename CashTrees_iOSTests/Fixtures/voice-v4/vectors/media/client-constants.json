@@ -1,0 +1,24 @@
+{
+  "source": "CONTRACT-V4 §3A.6; B6 b91783d8 §4; 守则 §0A 第 14/16/17 条; D575 阻断-8",
+  "entrySelectionA1": {
+    "ENTRY_POOL_TARGET": 6,
+    "ENTRY_POOL_MAX_TRIED": 12,
+    "ENTRY_BAND_MIN_SAMPLES": 3,
+    "ENTRY_BAND_RATIO": 1,
+    "ENTRY_BAND_SLACK_MS": 50,
+    "ENTRY_BAND_MIN_KEEP": 2,
+    "ENTRY_BAND_WANT": 3,
+    "ENTRY_BAND_PROBE_EVERY": 8,
+    "ewmaOldWeight": 0.7,
+    "randomAllFramesBefore": 18,
+    "noReuseSameEntryConsecutive": true,
+    "note": "前 18 帧全随机；满 3 样本后最快×1.0+50ms 且组≥2；每 8 帧探测 1 帧；不连用同一 entry"
+  },
+  "reorderBufferA2": {
+    "windowFramesDefault": 8,
+    "windowFramesMax": 12,
+    "skippedByWindow": true,
+    "skippedByTimeout": true,
+    "note": "乱序缓冲默认 8 帧、上限 12；分 skippedByWindow 与 skippedByTimeout 计数"
+  }
+}

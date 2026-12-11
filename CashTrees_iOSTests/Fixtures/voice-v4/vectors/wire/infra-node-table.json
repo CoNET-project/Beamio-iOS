@@ -1,0 +1,245 @@
+{
+  "source": "D536 r3-add1 section 2 (B6 page §3 implementation notes); rows are synthetic and shaped like GuardianNodesInfoV6 getAllNodes(uint256,uint256) output; every key is a test-only public fixture",
+  "contract": {
+    "chainId": 224422,
+    "address": "0xBC6b53065b5647261396d002bDBA0d3396E0722f",
+    "method": "getAllNodes(uint256 start, uint256 length)",
+    "selector": "0x4272c81e",
+    "rowFields": [
+      "id",
+      "PGP",
+      "PGPKey",
+      "ip_addr",
+      "region"
+    ],
+    "pgpEncoding": "PGP is base64 of the armored OpenPGP public key text; PGPKey is the domain"
+  },
+  "rowGate": [
+    "domain is a valid host label",
+    "PGP parses as a single OpenPGP public key with an encryption subkey",
+    "uppercase hex keyID of the encryption subkey equals the domain (case-insensitive compare)",
+    "ip_addr is well formed (synthetic rows use 203.0.113.0/24)",
+    "a failing row is dropped, the other rows are kept"
+  ],
+  "tableGate": {
+    "rule": "empty table is rejected; when the previous table has at least 20 rows and the new one has fewer than half, hold the local table and accept only if a read at least 20 minutes later returns the same row count",
+    "trustedOnly": "only an official RPC over TLS with HTTP 2xx and a JSON-RPC result is trusted; failures, 404 and error replies never overwrite the local table",
+    "cases": [
+      {
+        "id": "table-empty",
+        "previousRowCount": 6,
+        "newRowCount": 0,
+        "result": "reject_empty",
+        "expect": "reject the refresh; keep the local table"
+      },
+      {
+        "id": "table-shrink-first-read",
+        "previousRowCount": 20,
+        "newRowCount": 9,
+        "result": "hold_until_confirmed",
+        "expect": "hold: keep the local table, do not adopt yet"
+      },
+      {
+        "id": "table-shrink-confirmed-after-20min",
+        "previousRowCount": 20,
+        "newRowCount": 9,
+        "elapsedMsSinceFirstRead": 1200000,
+        "sameRowCountAsFirstRead": true,
+        "result": "accept",
+        "expect": "adopt the shrunken table"
+      },
+      {
+        "id": "table-exactly-half-accepted",
+        "previousRowCount": 20,
+        "newRowCount": 10,
+        "result": "accept",
+        "expect": "accept: not fewer than half"
+      }
+    ]
+  },
+  "rows": [
+    {
+      "name": "relay-cv",
+      "row": {
+        "id": 1,
+        "PGP": "LS0tLS1CRUdJTiBQR1AgUFVCTElDIEtFWSBCTE9DSy0tLS0tCgp4ak1FYXhuN1hCWUpLd1lCQkFIYVJ3OEJBUWRBVlhNVDdkU2xyS3I4L0JFc21ReDlxUU53Qy9DbkE4OXAKTGxRaU5POEhOVUhORlZJM0lISmxiR0Y1SUdOMklGUkZVMVFnVDA1TVdjTEFFd1FURmdvQWhRV0NheG43ClhBTUxDUWNKRUt3U0VoMFZiZzk4UlJRQUFBQUFBQndBSUhOaGJIUkFibTkwWVhScGIyNXpMbTl3Wlc1dwpaM0JxY3k1dmNtYzhVdTN6MGFDa1czVnFtOVc2Sk9tK0pLS1lFQVNSWHZzcnBXY1A3eE4xL1FVVkNnZ08KREFRV0FBSUJBaGtCQXBzREFoNEJGaUVFVFduZlVSNDhwTkZubmJ3Z3JCSVNIUlZ1RDN3QUFQcXVBUDQ5CjhKNUlkTVB1dzdMczNiZlZlNFp4Q2RuSGljelltenhDQlNRNHp1YkQ0QUQvWGI4VERqc2FwS0J4dWt5VQowaWlIZUx3ZlpaSFNYd2RET0s0eE9ydldMUXpPT0FSckdmdGNFZ29yQmdFRUFaZFZBUVVCQVFkQWw0SlcKejBnZXAySnNrYkFPNFQ0emdlWm5OTlFNb1pzY0dkOHhnOVhZVUFZREFRZ0h3cjRFR0JZS0FIQUZnbXNaCisxd0pFS3dTRWgwVmJnOThSUlFBQUFBQUFCd0FJSE5oYkhSQWJtOTBZWFJwYjI1ekxtOXdaVzV3WjNCcQpjeTV2Y21kSSt4ZGhsRXdHdlBNbjEzT2JiM1ZBVTU5aHBGZTlNT0U3L05ESjRRcnFDd0tiREJZaEJFMXAKMzFFZVBLVFJaNTI4SUt3U0VoMFZiZzk4QUFBcVlBRUFsR2NhQTM3TVgwanlucit5TzJCam5SU2xnSGl3CnRBZTIxa0xvVTM3Wklua0JBTm9WbTd6TG5OTEJaMWg4SE9oNE5FcmVBOEUwdVZNZGpGRGc2ZDNDejBnTAo9TWxpbwotLS0tLUVORCBQR1AgUFVCTElDIEtFWSBCTE9DSy0tLS0tCg==",
+        "PGPKey": "EEE5F14679F8B461",
+        "ip_addr": "203.0.113.11",
+        "region": "TEST"
+      },
+      "expect": "accept",
+      "derivedKeyID": "EEE5F14679F8B461",
+      "fingerprint": "4d69df511e3ca4d1679dbc20ac12121d156e0f7c"
+    },
+    {
+      "name": "relay-cV",
+      "row": {
+        "id": 2,
+        "PGP": "LS0tLS1CRUdJTiBQR1AgUFVCTElDIEtFWSBCTE9DSy0tLS0tCgp4ak1FYXhuN1hCWUpLd1lCQkFIYVJ3OEJBUWRBb2ppSGE2WmpiSEZBNW9JQ2FVQVNEKzhjNFNXVXU3OWIKVlh5aFBSSVAvMDdORlZJM0lISmxiR0Y1SUdOV0lGUkZVMVFnVDA1TVdjTEFFd1FURmdvQWhRV0NheG43ClhBTUxDUWNKRUpBSlhNT2dNNjdTUlJRQUFBQUFBQndBSUhOaGJIUkFibTkwWVhScGIyNXpMbTl3Wlc1dwpaM0JxY3k1dmNtY2NUNjFGWHFEWjVxeXFERVFkeDRCMWc4TnBNbTVSMGZ3WUU4U0pFT0tjTlFVVkNnZ08KREFRV0FBSUJBaGtCQXBzREFoNEJGaUVFOWJFcHBRMFoyMjNZOFM2NWtBbGN3NkF6cnRJQUFLOWtBUURXCnVBWFNFZ0VUL1E3S052YVY2YUVBeUJyMEc3K1JaMld6OHZSRldJVnpEZ0VBdlJoMXhWRUNzbXl5K1VsbAp4MFhwbC9NOEM0dmkyVVo5R2JmVnVGbmRZQTNPT0FSckdmdGNFZ29yQmdFRUFaZFZBUVVCQVFkQUVUZHIKRXpQanZVQWE0S25iMStTb3BQSDE5K1BjRVMzQU40MHY4dCt0V2tRREFRZ0h3cjRFR0JZS0FIQUZnbXNaCisxd0pFSkFKWE1PZ002N1NSUlFBQUFBQUFCd0FJSE5oYkhSQWJtOTBZWFJwYjI1ekxtOXdaVzV3WjNCcQpjeTV2Y21lRzhlZ1lKdnRWKzZyTnlsZjRPTkI3eXZGU25BTGRhQ05xT2pkdVdEWlZNUUtiREJZaEJQV3gKS2FVTkdkdHQyUEV1dVpBSlhNT2dNNjdTQUFDT0RBRUE0YzNtZDJ2aUlsQlRDM2k5T3RPMEpLR1hoWVZHCmxSRzlLQU56OE81Y1F1d0JBT1ZXdE9JcVhEVFM1STF5ZDFPcThqYm5DWElVRDIySHgwanZ6dE1VeHpVRgo9dGVnMgotLS0tLUVORCBQR1AgUFVCTElDIEtFWSBCTE9DSy0tLS0tCg==",
+        "PGPKey": "B9E7CF24948FDA17",
+        "ip_addr": "203.0.113.12",
+        "region": "TEST"
+      },
+      "expect": "accept",
+      "derivedKeyID": "B9E7CF24948FDA17",
+      "fingerprint": "f5b129a50d19db6dd8f12eb990095cc3a033aed2"
+    },
+    {
+      "name": "relay-ev",
+      "row": {
+        "id": 3,
+        "PGP": "LS0tLS1CRUdJTiBQR1AgUFVCTElDIEtFWSBCTE9DSy0tLS0tCgp4ak1FYXhuN1hCWUpLd1lCQkFIYVJ3OEJBUWRBdjJFcWhReXYwc0gwWGtrMjd3eTZtakxCYTlpejNTM0MKcUFRdVdHUWJXNnZORlZJM0lISmxiR0Y1SUdWMklGUkZVMVFnVDA1TVdjTEFFd1FURmdvQWhRV0NheG43ClhBTUxDUWNKRUtQa0pLczl6aUlBUlJRQUFBQUFBQndBSUhOaGJIUkFibTkwWVhScGIyNXpMbTl3Wlc1dwpaM0JxY3k1dmNtZm1vT0NWa3Rzd1AwQWJ0VVZJWEpnRklyRHlZWm1hUVJaeklkSVNOemcrRGdVVkNnZ08KREFRV0FBSUJBaGtCQXBzREFoNEJGaUVFWlA0ZUhBckNEQnFxRDNobW8rUWtxejNPSWdBQUFFNmpBUUQ2ClhVK25QT0xqczVCWndjNTRLM0pYeGxGa1Z5Zmo3emVrMzBhcHlLOVhJd0QrSnVDYjdsSlZWcW12YnFXMAptTjQyeEZCY01vczJZQ0hWaTREbFhtT3Jid3JPT0FSckdmdGNFZ29yQmdFRUFaZFZBUVVCQVFkQXByZFMKcEN5SlJUNThqRGVtOEU5WDdSSkNuRk9yZnc3cW1PMWl5aThqTkRrREFRZ0h3cjRFR0JZS0FIQUZnbXNaCisxd0pFS1BrSktzOXppSUFSUlFBQUFBQUFCd0FJSE5oYkhSQWJtOTBZWFJwYjI1ekxtOXdaVzV3WjNCcQpjeTV2Y21lRmJYKzRuNEloc2Y0N3hPSDFMKzI4N0twRTdZa1hsMGtndG1mK2dBNnJMd0tiREJZaEJHVCsKSGh3S3dnd2FxZzk0WnFQa0pLczl6aUlBQUFCZDBBRUFyVEtadFBRZkxDUVA2R0lvTDR4akNITko3d3RICjNMN3JXdlNLdlY1UmFXSUJBTEFnN01paWVDa1JXM1NUL2VRVGFSWWJTUlJicUxGRnc5UGtoOUh2N1U0SAo9Mkp1NwotLS0tLUVORCBQR1AgUFVCTElDIEtFWSBCTE9DSy0tLS0tCg==",
+        "PGPKey": "1C6E08F30B2C01CE",
+        "ip_addr": "203.0.113.13",
+        "region": "TEST"
+      },
+      "expect": "accept",
+      "derivedKeyID": "1C6E08F30B2C01CE",
+      "fingerprint": "64fe1e1c0ac20c1aaa0f7866a3e424ab3dce2200"
+    },
+    {
+      "name": "relay-eV",
+      "row": {
+        "id": 4,
+        "PGP": "LS0tLS1CRUdJTiBQR1AgUFVCTElDIEtFWSBCTE9DSy0tLS0tCgp4ak1FYXhuN1hCWUpLd1lCQkFIYVJ3OEJBUWRBWlI3NThGUytFRlZ0TnlNS2xPZGVPMENYMkl1cElHKzYKV2c4UHl2YnNXd3pORlZJM0lISmxiR0Y1SUdWV0lGUkZVMVFnVDA1TVdjTEFFd1FURmdvQWhRV0NheG43ClhBTUxDUWNKRUhaaXpJRXpBSTduUlJRQUFBQUFBQndBSUhOaGJIUkFibTkwWVhScGIyNXpMbTl3Wlc1dwpaM0JxY3k1dmNtY21PaXJ6V3JXNTdmR1ZVeGxzbUw2RURURmtzeE80RGs4bEZnMjl1RjFlQkFVVkNnZ08KREFRV0FBSUJBaGtCQXBzREFoNEJGaUVFQVBIMytIdkhzd3JrTnZpUWRtTE1nVE1BanVjQUFBNHBBUUQ4CmlsMEU5cUJ3WlVqaE5jUG9uMkhJTHFCSmIyVnBxdGlqSzdqYjBIUDB0UUVBMW9TUmZsZER3QnlrMHpwTQp6NEVCbzNUNU1PaHZzUzd4VjVxS0pDc0xCZ0RPT0FSckdmdGNFZ29yQmdFRUFaZFZBUVVCQVFkQXZUaWYKNXVwUU1sbTFaOVM0a0dIYit5QVQ0UzRXQ3JzVDdFalhJM3lBT1RRREFRZ0h3cjRFR0JZS0FIQUZnbXNaCisxd0pFSFppeklFekFJN25SUlFBQUFBQUFCd0FJSE5oYkhSQWJtOTBZWFJwYjI1ekxtOXdaVzV3WjNCcQpjeTV2Y21ldzZlNEFkTXBPbmNkZzZJbTZ4S1VwMUc2eXRscmRyM0Z0RWJyamhXNWtnZ0tiREJZaEJBRHgKOS9oN3g3TUs1RGI0a0haaXpJRXpBSTduQUFEVXB3RC9URW1UUndPMkt1ZXFFb25CNWxXNkV2R1RSUGYrCjFmWkVPdjNEUHdHTWJ0Y0EvMTF5UlhpNHJQL1dKR1BvdEdZMXNBd3YweHdEbWt2S005c1JRZmx1T2RjRgo9WlIrTQotLS0tLUVORCBQR1AgUFVCTElDIEtFWSBCTE9DSy0tLS0tCg==",
+        "PGPKey": "B95965BFE5EB3AE9",
+        "ip_addr": "203.0.113.14",
+        "region": "TEST"
+      },
+      "expect": "accept",
+      "derivedKeyID": "B95965BFE5EB3AE9",
+      "fingerprint": "00f1f7f87bc7b30ae436f8907662cc8133008ee7"
+    },
+    {
+      "name": "mailbox-caller",
+      "row": {
+        "id": 5,
+        "PGP": "LS0tLS1CRUdJTiBQR1AgUFVCTElDIEtFWSBCTE9DSy0tLS0tCgp4ak1FYXhuN1hCWUpLd1lCQkFIYVJ3OEJBUWRBa0xBUzNFRnNCRFB6VWFvS1VHRWd3dWZ1UHFEcmg0dHcKRkNKeHV2MStOMXJORzFJM0lHMWhhV3hpYjNnZ1kyRnNiR1Z5SUZSRlUxUWdUMDVNV2NMQUV3UVRGZ29BCmhRV0NheG43WEFNTENRY0pFQnY5TXNHelF6TTVSUlFBQUFBQUFCd0FJSE5oYkhSQWJtOTBZWFJwYjI1egpMbTl3Wlc1d1ozQnFjeTV2Y21mZG9vTW1JRXJ5WWpZTVVjaCtBQnprZ2laMVNNUXNJUHdmUHl4RnFTZkoKb3dVVkNnZ09EQVFXQUFJQkFoa0JBcHNEQWg0QkZpRUVJYnU5QlJUR0IzRXNuUjJ0Ry8weXdiTkRNemtBCkFQUi9BUURGQVVFeGRKQkRCa25FckxzbDVZeXhRdUZCbTNUSGNPdnVsbldyWHpLcTZRRUFvRlFFditzQQpVVE9TeXpxK3RPaWpNZUI1Nm1rZmY2TlBncGFncWdkcytnek9PQVJyR2Z0Y0Vnb3JCZ0VFQVpkVkFRVUIKQVFkQWN4VWx0SE5kYm1OUmhGcHVjdTM4UHhnUnZLQUw4M1FpU2RHZkMyd1p2RU1EQVFnSHdyNEVHQllLCkFIQUZnbXNaKzF3SkVCdjlNc0d6UXpNNVJSUUFBQUFBQUJ3QUlITmhiSFJBYm05MFlYUnBiMjV6TG05dwpaVzV3WjNCcWN5NXZjbWRzQ1U2djhYTU5zSnM1T0FIOHZSKys2S3VOOHdTWDFwKzdPbERncEtRYUlnS2IKREJZaEJDRzd2UVVVeGdkeExKMGRyUnY5TXNHelF6TTVBQURGcWdFQTl2VUZRN2t4elQreFdOSEluYnpXCmtoWFZGVG1Rb2hDMFB5QmxsN1BSSkZ3QS8zejlMUm0vTXpNTDl3czJ0b1duc0g1WDJENVpacS9HSXdBZgpjbklzdHBBRAo9VHdUZwotLS0tLUVORCBQR1AgUFVCTElDIEtFWSBCTE9DSy0tLS0tCg==",
+        "PGPKey": "47C7AB79A4DF51CA",
+        "ip_addr": "203.0.113.15",
+        "region": "TEST"
+      },
+      "expect": "accept",
+      "derivedKeyID": "47C7AB79A4DF51CA",
+      "fingerprint": "21bbbd0514c607712c9d1dad1bfd32c1b3433339"
+    },
+    {
+      "name": "mailbox-callee",
+      "row": {
+        "id": 6,
+        "PGP": "LS0tLS1CRUdJTiBQR1AgUFVCTElDIEtFWSBCTE9DSy0tLS0tCgp4ak1FYXhuN1hCWUpLd1lCQkFIYVJ3OEJBUWRBSlNncUtrK2pNTlVQZFp6MjFtWGo3QmJiOHZiQ1hhSE0KSHRjS3gwY3pXcjdORzFJM0lHMWhhV3hpYjNnZ1kyRnNiR1ZsSUZSRlUxUWdUMDVNV2NMQUV3UVRGZ29BCmhRV0NheG43WEFNTENRY0pFTUlITlZMZFcxdDBSUlFBQUFBQUFCd0FJSE5oYkhSQWJtOTBZWFJwYjI1egpMbTl3Wlc1d1ozQnFjeTV2Y21jaG1vb0VCOTBNZmRDNkFIQVRHUndwQ08wSk5IRW1NZGhUaUlRZlgvOVQKU0FVVkNnZ09EQVFXQUFJQkFoa0JBcHNEQWg0QkZpRUVpZ05meFFZVjJWZVdKdk5ud2djMVV0MWJXM1FBCkFGN2JBUHNINVpFLzZ5dFA4SWQva2MxSkYrR3lISU1QNzl3aDhJODU1dGtjSWx0dE9BRCtMTW5JWmRoRApyb2svZGhObFRpUW45eU83c0M3UWtFbDVVbEVxVktsNGJRWE9PQVJyR2Z0Y0Vnb3JCZ0VFQVpkVkFRVUIKQVFkQURaSmY4V3hPWWJOQkhPK1lvUmpuSEZqNFRmRjkxVmZyN0prR2M2MTEwbW9EQVFnSHdyNEVHQllLCkFIQUZnbXNaKzF3SkVNSUhOVkxkVzF0MFJSUUFBQUFBQUJ3QUlITmhiSFJBYm05MFlYUnBiMjV6TG05dwpaVzV3WjNCcWN5NXZjbWRTb2g0OFhWMkY5enhyRlNkd2NaeHZPb3BLaWJabFJFRU4rQWQ3TWlxdjhBS2IKREJZaEJJb0RYOFVHRmRsWGxpYnpaOElITlZMZFcxdDBBQUM4bXdFQXBCMnYzYW5ZdytlbTR5L2JaY3NaCmNabm5nTkFTR0Q0MW5yM0p3c2U4d05RQkFMMTByN2tweHdLTnNrWXQ5V293RTBwL1lIdmwrdGladmlObgpjMU9SdFpvRwo9M2VzUwotLS0tLUVORCBQR1AgUFVCTElDIEtFWSBCTE9DSy0tLS0tCg==",
+        "PGPKey": "E450437DC69A282C",
+        "ip_addr": "203.0.113.16",
+        "region": "TEST"
+      },
+      "expect": "accept",
+      "derivedKeyID": "E450437DC69A282C",
+      "fingerprint": "8a035fc50615d9579626f367c2073552dd5b5b74"
+    }
+  ],
+  "negativeRows": [
+    {
+      "id": "row-keyid-domain-mismatch",
+      "mutation": "row 1 PGPKey (domain) replaced with the keyID of relay cV; PGP unchanged",
+      "row": {
+        "id": 1,
+        "PGP": "LS0tLS1CRUdJTiBQR1AgUFVCTElDIEtFWSBCTE9DSy0tLS0tCgp4ak1FYXhuN1hCWUpLd1lCQkFIYVJ3OEJBUWRBVlhNVDdkU2xyS3I4L0JFc21ReDlxUU53Qy9DbkE4OXAKTGxRaU5POEhOVUhORlZJM0lISmxiR0Y1SUdOMklGUkZVMVFnVDA1TVdjTEFFd1FURmdvQWhRV0NheG43ClhBTUxDUWNKRUt3U0VoMFZiZzk4UlJRQUFBQUFBQndBSUhOaGJIUkFibTkwWVhScGIyNXpMbTl3Wlc1dwpaM0JxY3k1dmNtYzhVdTN6MGFDa1czVnFtOVc2Sk9tK0pLS1lFQVNSWHZzcnBXY1A3eE4xL1FVVkNnZ08KREFRV0FBSUJBaGtCQXBzREFoNEJGaUVFVFduZlVSNDhwTkZubmJ3Z3JCSVNIUlZ1RDN3QUFQcXVBUDQ5CjhKNUlkTVB1dzdMczNiZlZlNFp4Q2RuSGljelltenhDQlNRNHp1YkQ0QUQvWGI4VERqc2FwS0J4dWt5VQowaWlIZUx3ZlpaSFNYd2RET0s0eE9ydldMUXpPT0FSckdmdGNFZ29yQmdFRUFaZFZBUVVCQVFkQWw0SlcKejBnZXAySnNrYkFPNFQ0emdlWm5OTlFNb1pzY0dkOHhnOVhZVUFZREFRZ0h3cjRFR0JZS0FIQUZnbXNaCisxd0pFS3dTRWgwVmJnOThSUlFBQUFBQUFCd0FJSE5oYkhSQWJtOTBZWFJwYjI1ekxtOXdaVzV3WjNCcQpjeTV2Y21kSSt4ZGhsRXdHdlBNbjEzT2JiM1ZBVTU5aHBGZTlNT0U3L05ESjRRcnFDd0tiREJZaEJFMXAKMzFFZVBLVFJaNTI4SUt3U0VoMFZiZzk4QUFBcVlBRUFsR2NhQTM3TVgwanlucit5TzJCam5SU2xnSGl3CnRBZTIxa0xvVTM3Wklua0JBTm9WbTd6TG5OTEJaMWg4SE9oNE5FcmVBOEUwdVZNZGpGRGc2ZDNDejBnTAo9TWxpbwotLS0tLUVORCBQR1AgUFVCTElDIEtFWSBCTE9DSy0tLS0tCg==",
+        "PGPKey": "B9E7CF24948FDA17",
+        "ip_addr": "203.0.113.11",
+        "region": "TEST"
+      },
+      "expectReason": "keyid_not_domain",
+      "expect": "drop this row (keyid_not_domain); the other rows of the same table are kept"
+    },
+    {
+      "id": "row-pgp-not-public-key",
+      "mutation": "row 1 PGP replaced with base64 of a PRIVATE KEY block (test-only key from fixtures/test-only-pgp.json); PGPKey set to that key's own keyID so only the key type is wrong",
+      "row": {
+        "id": 1,
+        "PGP": "LS0tLS1CRUdJTiBQR1AgUFJJVkFURSBLRVkgQkxPQ0stLS0tLQoKeFZnRWF4Q1NLaFlKS3dZQkJBSGFSdzhCQVFkQVNUWHZSNWR1YWYvOCtFdGl3czdVYzJNd2ZvRFFEUGNFCkNjWjg3anZsK0dRQUFQd0p2QVpveW1RWEFaTHd1a1dveUM5VXRIYjRFekJ1RCtmOUVudXpRRmJia0Evdwp6UTlXTkNCamRpQlVSVk5VSUU5T1RGbkN3Qk1FRXhZS0FJVUZnbXNRa2lvREN3a0hDUkErdklZanRmOTcKNTBVVUFBQUFBQUFjQUNCellXeDBRRzV2ZEdGMGFXOXVjeTV2Y0dWdWNHZHdhbk11YjNKbmtobGg1QXZZCkxUU3h6cXNYa2sxUThlQ0syVmFFdkxBdzNoaFVERWd6Z0I4RkZRb0lEZ3dFRmdBQ0FRSVpBUUtiQXdJZQpBUlloQksyUDI1YnJGOGpxdTc4aHlENjhoaU8xLzN2bkFBQkRiUUVBbzQwWmJ4U3NrRTQwck9qRlQra04KQmJPT3ZNczNXQzBjSFlIWWJPeGx5S1VBK1FIWXBkbnh2c0RrZnpoUnF4NTRyNkV6Qy9BUTYyQ2ZWdzFvCnN0aVZzVzBNeDEwRWF4Q1NLaElLS3dZQkJBR1hWUUVGQVFFSFFEVW5UT2tXY2Ewb2pBUDlrb015MFFWOQo5aXFwNXIzVGhSZEpEWG1kMmlockF3RUlCd0FBLzBOUzh3emJhbmNMMUw0T3BiZEVlMmVGZFlxTHJQa0UKV3dYL1FmZzRDbHdBRDJyQ3ZnUVlGZ29BY0FXQ2F4Q1NLZ2tRUHJ5R0k3WC9lK2RGRkFBQUFBQUFIQUFnCmMyRnNkRUJ1YjNSaGRHbHZibk11YjNCbGJuQm5jR3B6TG05eVozQVp2SXFtcU1tR2ZnWmFuYUNSM3N0bgo1Rm5hR2o5UWxZQzJtSUNDWnFDbUFwc01GaUVFclkvYmx1c1h5T3E3dnlISVByeUdJN1gvZStjQUFGTGUKQVA5eEdDb1hiekQ0T0N0UTBBT0tQV1UzYmtMMk5NeEdqaGhKTnRnY08xT2lIZ0VBd1dMZXBjeE4zRGNzCjhYLzZ6T1hSVG1HREpaeXhHZ01GWmQybUJSeDhkdzQ9Cj1Td3Z4Ci0tLS0tRU5EIFBHUCBQUklWQVRFIEtFWSBCTE9DSy0tLS0tCg==",
+        "PGPKey": "CE43350F78DFA59E",
+        "ip_addr": "203.0.113.11",
+        "region": "TEST"
+      },
+      "expectReason": "pgp_not_public_key",
+      "expect": "drop this row (pgp_not_public_key); the other rows of the same table are kept"
+    },
+    {
+      "id": "row-pgp-unparseable",
+      "mutation": "row 1 PGP replaced with base64(\"not-a-pgp-key\")",
+      "row": {
+        "id": 1,
+        "PGP": "bm90LWEtcGdwLWtleQ==",
+        "PGPKey": "EEE5F14679F8B461",
+        "ip_addr": "203.0.113.11",
+        "region": "TEST"
+      },
+      "expectReason": "pgp_not_public_key",
+      "expect": "drop this row (pgp_not_public_key); the other rows of the same table are kept"
+    }
+  ],
+  "checks": [
+    {
+      "id": "relay-key-is-infrastructure-cv",
+      "relayArmorFrom": "fixtures/test-only-relay-pgp.json keys[cv]",
+      "keyID": "EEE5F14679F8B461",
+      "expect": "pass: the announced key is a registered infrastructure node key"
+    },
+    {
+      "id": "relay-key-is-infrastructure-cV",
+      "relayArmorFrom": "fixtures/test-only-relay-pgp.json keys[cV]",
+      "keyID": "B9E7CF24948FDA17",
+      "expect": "pass: the announced key is a registered infrastructure node key"
+    },
+    {
+      "id": "relay-key-is-infrastructure-ev",
+      "relayArmorFrom": "fixtures/test-only-relay-pgp.json keys[ev]",
+      "keyID": "1C6E08F30B2C01CE",
+      "expect": "pass: the announced key is a registered infrastructure node key"
+    },
+    {
+      "id": "relay-key-is-infrastructure-eV",
+      "relayArmorFrom": "fixtures/test-only-relay-pgp.json keys[eV]",
+      "keyID": "B95965BFE5EB3AE9",
+      "expect": "pass: the announced key is a registered infrastructure node key"
+    },
+    {
+      "id": "relay-key-not-infrastructure",
+      "relayArmor": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nxjMEaxCSKhYJKwYBBAHaRw8BAQdADzDqdf6gi7N1IsfLgddZIIVVlnakqS07\nbfoxbo7eFJjND1Y0IGVWIFRFU1QgT05MWcLAEwQTFgoAhQWCaxCSKgMLCQcJ\nEKAePOMpVxUXRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5v\ncmeIikbfmXpZ7fhNI6PsnJIQho5v/SbYTWwKrZ/c6u9j6AUVCggODAQWAAIB\nAhkBApsDAh4BFiEEUHx1cg+Chi0GEXLOoB484ylXFRcAAN8VAP9yUKL8plyN\nJfEkYto26p6D4cE9HTqSnhIRLuJfW3g0VAD+JVUwbykj6JkvGqDs3+VEKw3L\n4MWzC/xdRLIRGSzf0gfOOARrEJIqEgorBgEEAZdVAQUBAQdATSCu+KPrifbF\n7QTt2Y/rWIhM3+713EF6bbM7Q9vPOHgDAQgHwr4EGBYKAHAFgmsQkioJEKAe\nPOMpVxUXRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5vcmdn\nWeIhCV847JtbiXbaBeZSRnsFOdfGomQb06OYLVHFfQKbDBYhBFB8dXIPgoYt\nBhFyzqAePOMpVxUXAAC4LAD/RPxN92ETmkiVE5Vb+A5rNk8tS93vJHAQ3GKf\nmEAlWVABAMVu7bcCHFv+k2hA1YNWJ3iMJoGOJalTTcRNoGrlxRcL\n=Kf2L\n-----END PGP PUBLIC KEY BLOCK-----\n",
+      "relayArmorNote": "channel eV temp PGP key: valid public key with an encryption subkey, registered nowhere",
+      "keyID": "554F07B25653BC15",
+      "result": {
+        "pass": false,
+        "reason": "not_infrastructure",
+        "keyID": "554F07B25653BC15"
+      },
+      "expect": "fail: not in the infrastructure node table; on-demand refresh (<= 8000 ms) first, still missing",
+      "onFailure": {
+        "callee": "no ring, voice_call_reject_v1 declined",
+        "caller": "F7 connection_lost plus plaintext voice_end_v1 to the peer main mailbox",
+        "sdk": "<relay_key_check_failed>"
+      }
+    },
+    {
+      "id": "relay-key-is-user-key",
+      "relayArmor": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nxjMEaxCSKhYJKwYBBAHaRw8BAQdASTXvR5duaf/8+Etiws7Uc2MwfoDQDPcE\nCcZ87jvl+GTND1Y0IGN2IFRFU1QgT05MWcLAEwQTFgoAhQWCaxCSKgMLCQcJ\nED68hiO1/3vnRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5v\ncmeSGWHkC9gtNLHOqxeSTVDx4IrZVoS8sDDeGFQMSDOAHwUVCggODAQWAAIB\nAhkBApsDAh4BFiEErY/blusXyOq7vyHIPryGI7X/e+cAAENtAQCjjRlvFKyQ\nTjSs6MVP6Q0Fs468yzdYLRwdgdhs7GXIpQD5Adil2fG+wOR/OFGrHnivoTML\n8BDrYJ9XDWiy2JWxbQzOOARrEJIqEgorBgEEAZdVAQUBAQdANSdM6RZxrSiM\nA/2SgzLRBX32KqnmvdOFF0kNeZ3aKGsDAQgHwr4EGBYKAHAFgmsQkioJED68\nhiO1/3vnRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5vcmdw\nGbyKpqjJhn4GWp2gkd7LZ+RZ2ho/UJWAtpiAgmagpgKbDBYhBK2P25brF8jq\nu78hyD68hiO1/3vnAABS3gD/cRgqF28w+DgrUNADij1lN25C9jTMRo4YSTbY\nHDtToh4BAMFi3qXMTdw3LPF/+szl0U5hgyWcsRoDBWXdpgUcfHcO\n=fjL/\n-----END PGP PUBLIC KEY BLOCK-----\n",
+      "relayArmorNote": "channel cv temp PGP key standing for a registered user PGP key (AddressPGP); only the infrastructure node table counts, an entry that misses the node table would route it to the user's mailbox",
+      "keyID": "CE43350F78DFA59E",
+      "userRoute": {
+        "registry": "AddressPGP",
+        "userPgpKeyID": "CE43350F78DFA59E"
+      },
+      "result": {
+        "pass": false,
+        "reason": "not_infrastructure",
+        "keyID": "CE43350F78DFA59E"
+      },
+      "expect": "fail: a user key is not an infrastructure node key; reflecting media into a third party mailbox and push is the reason this check exists",
+      "onFailure": {
+        "callee": "no ring, voice_call_reject_v1 declined",
+        "caller": "F7 connection_lost plus plaintext voice_end_v1 to the peer main mailbox",
+        "sdk": "<relay_key_check_failed>"
+      }
+    }
+  ]
+}

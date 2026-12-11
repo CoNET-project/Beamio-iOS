@@ -108,7 +108,7 @@ enum BeamioAddressPgp {
 		]
 		guard let payload = try? JSONSerialization.data(withJSONObject: body) else { return nil }
 		for rpc in rpcs {
-			guard let url = URL(string: rpc) else { continue }
+			guard let url = BeamioConetOrigin.httpsURL(rpc) else { continue }
 			var req = URLRequest(url: url, timeoutInterval: 12)
 			req.httpMethod = "POST"
 			req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -116,14 +116,14 @@ enum BeamioAddressPgp {
 			let sem = DispatchSemaphore(value: 0)
 			var resultHex: String?
 			let started = Date()
-			URLSession.shared.dataTask(with: req) { data, response, error in
+			let task = BeamioConetOrigin.dataTask(with: req) { data, response, error in
 				defer { sem.signal() }
 				let ms = Int(Date().timeIntervalSince(started) * 1000)
 				if let error {
 					NSLog("[BeamioAddressPgp] rpc=%@ failed after %dms: %@", rpc, ms, error.localizedDescription)
 					return
 				}
-				guard let data,
+				guard let http = response as? HTTPURLResponse, (200 ..< 300).contains(http.statusCode), let data,
 				      let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
 				      let hex = obj["result"] as? String,
 				      hex.hasPrefix("0x"), hex.count > 2
@@ -133,8 +133,10 @@ enum BeamioAddressPgp {
 					return
 				}
 				resultHex = hex
-			}.resume()
-			_ = sem.wait(timeout: .now() + 14)
+			}
+			guard let task else { continue }
+			task.resume()
+			if sem.wait(timeout: .now() + 14) == .timedOut { task.cancel(); continue }
 			if let resultHex { return resultHex }
 		}
 		return nil

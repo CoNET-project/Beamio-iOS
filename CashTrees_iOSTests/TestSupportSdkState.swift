@@ -5,17 +5,27 @@ import Testing
 /// Test support for suites that run against the chat SDK's current behaviour.
 enum TestSupportSdkState {
     /// The SDK's verification host (a hidden WKWebView with ethers/openpgp) must be ready before a test verifies a signature with it.
-    /// In a full parallel run each simulator clone boots its own host and can miss a short first-call timeout; the SDK's test API
-    /// waits for readiness (BeamioOpenPgpHost.awaitHostReadyForTests, "a suite that depends on the host calls this first").
-    /// The host's own diagnostic lines are collected from the first call on (HostDiagnostics), for the intermittent-failure evidence.
+    /// In a full parallel run each simulator clone boots its own host and can miss a short first-call timeout, so this waits for
+    /// readiness through the SDK's product call `ensureReady`, retrying until the deadline, and records the failure if the host
+    /// never becomes ready. The host's own diagnostic lines are collected from the first call on (HostDiagnostics), for the intermittent-failure evidence.
     @MainActor
     static func requireVerificationHost(timeoutSeconds: TimeInterval = 90) async -> Bool {
         HostDiagnostics.shared.startIfNeeded()
-        let readiness = await BeamioOpenPgpHost.shared.awaitHostReadyForTests(timeoutSeconds: timeoutSeconds)
-        if !readiness.ready {
-            Issue.record(Comment(rawValue: "SDK verification host not ready: " + readiness.reason + "\n" + HostDiagnostics.shared.issueText(nil)))
+        let deadline = Date().addingTimeInterval(timeoutSeconds)
+        var attempts = 0
+        var ready = false
+        while Date() < deadline {
+            attempts += 1
+            ready = await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
+                BeamioOpenPgpHost.shared.ensureReady { cont.resume(returning: $0) }
+            }
+            if ready { break }
+            try? await Task.sleep(nanoseconds: 200_000_000)
         }
-        return readiness.ready
+        if !ready {
+            Issue.record(Comment(rawValue: "SDK verification host not ready after \(attempts) attempt(s) within \(Int(timeoutSeconds)) s\n" + HostDiagnostics.shared.issueText(nil)))
+        }
+        return ready
     }
 
     /// A positive host-dependent check failed (nil or false where the sample must verify). Records one Issue with the error of the
@@ -45,6 +55,58 @@ enum TestSupportSdkState {
 /// Collects BeamioOpenPgpHost.diagnostics lines (boot start, host ready, boot timeout, boot retry, watchdog, host reset, torn down, call gave up)
 /// with a relative time, and forwards each line to the sink that was set before. Small copy of the SDK test target's
 /// OpenPgpHostDiagnosticsRecorder (chat SDK), which the shell test target cannot import.
+/// Product-path helpers for the tests that need a session in G2 without a test seam: the shell's `init` through `handleCommand`, and the
+/// product logout that ends the session again.
+enum PublicInitPath {
+    /// Collects what `handleCommand` emits. The outputs are delivered on the main queue, as the shell receives them.
+    final class EventSink {
+        private var outputs: [[String: Any]] = []
+        func emit(_ payload: [String: Any]) { outputs.append(payload) }
+        private func event(_ out: [String: Any]) -> [String: Any]? { out["event"] as? [String: Any] }
+        /// The ok flag of the ack of `reqId`, nil while no ack has arrived.
+        func ack(_ reqId: Int) -> Bool? {
+            for out in outputs {
+                guard let e = event(out), e["type"] as? String == "ack", e["reqId"] as? Int == reqId else { continue }
+                return e["ok"] as? Bool
+            }
+            return nil
+        }
+        func hasReady(_ reqId: Int) -> Bool {
+            outputs.contains { out in
+                guard let e = event(out) else { return false }
+                return e["type"] as? String == "ready" && e["reqId"] as? Int == reqId
+            }
+        }
+    }
+
+    /// The `init` the shell sends: with the account's key in the native store, the init reads it back, starts the session and answers `ready`.
+    /// Returns the ok flag of the ack of `reqId` (nil when no ack arrived: a successful init has none) and whether the `ready` event followed it.
+    @MainActor
+    static func initAccount(eoa: String, reqId: Int, nodes: [[String: Any]]) async throws -> (ackOk: Bool?, ready: Bool) {
+        let sink = EventSink()
+        let previousObserver = BeamioConetChatModule.nativeObserver
+        BeamioConetChatModule.nativeObserver = sink.emit
+        defer { BeamioConetChatModule.nativeObserver = previousObserver }
+        BeamioConetChatModule.handleCommand(
+            ["type": "init", "reqId": reqId,
+             "payload": ["identity": ["eoaAddress": eoa] as [String: Any], "nodes": nodes] as [String: Any]] as [String: Any],
+            emit: sink.emit)
+        for _ in 0..<100 {
+            // a successful init is answered by the `ready` event alone (no ok ack); a refusal is a failed ack
+            if sink.hasReady(reqId) || sink.ack(reqId) != nil { break }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        return (sink.ack(reqId), sink.hasReady(reqId))
+    }
+
+    /// Ends the session of the test through the product logout path (the keys are wiped, the session ends) and clears the account pointer.
+    @MainActor
+    static func endAccountSession() {
+        BeamioPasscodeSession.shared.lockAll(reason: .logout)
+        BeamioNativeAccountPointer.clear()
+    }
+}
+
 final class HostDiagnostics: @unchecked Sendable {
     static let shared = HostDiagnostics()
     private let lock = NSLock()

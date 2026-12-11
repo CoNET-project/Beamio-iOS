@@ -131,18 +131,9 @@ enum BeamioVoiceV3 {
 
 	/// Secure random bytes, or nil when the system source fails. Never a zero-filled fallback (a failed draw
 	/// must not become a zero private key): the caller refuses to build the channel.
-	#if BEAMIO_TEST_HOOKS
-	/// Test-only: force the secure-random draw to fail (BEAMIO_TEST_HOOKS builds only; absent from release).
-	nonisolated(unsafe) static var randomFailureForTests = false
-	#endif
-
 	static func randomBytesOrNil(_ n: Int) -> Data? {
 		var bytes = [UInt8](repeating: 0, count: n)
-		#if BEAMIO_TEST_HOOKS
-		let status = randomFailureForTests ? errSecUnimplemented : SecRandomCopyBytes(kSecRandomDefault, n, &bytes)
-		#else
 		let status = SecRandomCopyBytes(kSecRandomDefault, n, &bytes)
-		#endif
 		guard status == errSecSuccess else {
 			BeamioNativeWallet.wipe(&bytes)
 			return nil
@@ -376,19 +367,7 @@ enum BeamioVoiceV3 {
 		static func pick(excludeIps: Set<String>, excludeArmors: [String]) -> Relay? {
 			let norm = { (s: String) in s.replacingOccurrences(of: "\r", with: "").trimmingCharacters(in: .whitespacesAndNewlines) }
 			let avoid = Set(excludeArmors.map(norm).filter { !$0.isEmpty })
-			var pool = all().filter { !excludeIps.contains($0.ip) && !avoid.contains(norm($0.armor)) }
-			#if DEBUG || BEAMIO_QA
-			// QA builds only: pin relays to canary nodes (Documents/qa-voice-relays.txt,
-			// comma-separated route key IDs). Release builds never read it.
-			if let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first,
-			   let raw = try? String(contentsOf: dir.appendingPathComponent("qa-voice-relays.txt"), encoding: .utf8)
-			{
-				let allow = Set(raw.split(whereSeparator: { $0 == "," || $0 == "\n" })
-					.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() }
-					.filter { !$0.isEmpty })
-				if !allow.isEmpty { pool = pool.filter { allow.contains($0.domain) } }
-			}
-			#endif
+			let pool = all().filter { !excludeIps.contains($0.ip) && !avoid.contains(norm($0.armor)) }
 			// Prefer a relay the SDK pool saw alive lately (answers at once); still random.
 			let warm = BeamioVoiceV3.warmRelayIps()
 			return pool.filter { warm.contains($0.ip) }.randomElement() ?? pool.randomElement()
@@ -415,7 +394,7 @@ enum BeamioVoiceV3 {
 	/// The signed, encrypted and wrapped chat message, ready to post (nothing is
 	/// sent). The callee seals its accept while the phone rings: after Answer, with
 	/// the app still in the background, the SDK's crypto WebView did not answer
-	/// until the app came to the front (3–7 s in RC3b). Blocking.
+	/// until the app came to the front (3–7 s in testing). Blocking.
 	static func sealChatMessage(
 		text: String,
 		localEoa: String,

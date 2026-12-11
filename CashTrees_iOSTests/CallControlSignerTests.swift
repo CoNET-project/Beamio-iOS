@@ -8,7 +8,7 @@ struct CallControlSignerTests {
 	let peer = "0x00000000000000000000000000000000000000bb"
 	let stranger = "0x00000000000000000000000000000000000000cc"
 
-	/// RC3b V7: we dialed, the callee's mailbox voice_end must end our call at once.
+	/// We dialed, the callee's mailbox voice_end must end our call at once.
 	@Test func calleeEndsACallWeDialed() {
 		#expect(Rule.allowed(from: peer, callerEoa: me, calleeEoa: peer, localEoa: me))
 		// Checksummed (mixed-case) signer from ecrecover.

@@ -42,6 +42,15 @@ enum BeamioNativeChatHooks {
 		BeamioConetChatModule.keepListenWhile = {
 			callObserver.calls.contains { !$0.hasEnded }
 		}
+		// G1: the SDK asks whether another call holds the device. The answer reads one immutable snapshot and never waits for the main queue.
+		BeamioBusyProviderBinding.install()
+		// Caller key verdicts: a verdict that does not pass closes the ringing system call silently. The SDK may announce on a
+		// background queue (no-account cold start), so the close runs on the main queue.
+		BeamioConetChatModule.callKeyVerdictObserver = { callId, sessionId, _, verdict in
+			DispatchQueue.main.async {
+				BeamioCallKeyVerdictClose.handle(callId: callId, sessionId: sessionId, verdict: verdict)
+			}
+		}
 		// v72 (1): fail closed. Peer call control from the SDK drives nothing until the SDK confirms it delivers only verified signals.
 		BeamioConetChatModule.nativeObserver = { payload in
 			BeamioNativeVoiceSignaling.observeChatEvent(payload)
@@ -74,7 +83,6 @@ enum BeamioNativeChatHooks {
 		BeamioEntryPool.shared.hold("incomingCall")
 		BeamioEntryPool.shared.warmNow()
 		BeamioGuardianNodeWatch.shared.kick()
-		let started = BeamioConetChatModule.wake(reason: "incomingCall")
-		BeamioNativeVoiceSignaling.qaTrail("chat listen for call push started=\(started)")
+		_ = BeamioConetChatModule.wake(reason: "incomingCall")
 	}
 }

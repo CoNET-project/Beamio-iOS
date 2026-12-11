@@ -67,9 +67,7 @@ final class DialTimingUITests: XCTestCase {
 		print("[DialTiming] tapCall=\(Int(tapAt.timeIntervalSince1970 * 1000)) tapReturned=+\(tapMs) callScreenSeen=+\(seenMs)")
 		// Upper bound only: XCTest waits for idle before the touch and takes a
 		// full snapshot for each `exists` check (up to ~5 s with a long chat).
-		// The app's own figure is in Documents/call-timing.log: `tap` →
-		// `native:screen-onAppear` for the same dial id.
-		print("[DialTiming] note: includes XCTest overhead; read call-timing.log for tap→screen-onAppear")
+		print("[DialTiming] note: includes XCTest overhead")
 		let shot1 = XCTAttachment(screenshot: firstShot)
 		shot1.name = "call-screen-first"
 		shot1.lifetime = .keepAlways

@@ -1,0 +1,352 @@
+{
+  "cases": [
+    {
+      "note": "a signed end whose call is retained",
+      "expect": {
+        "admitted": true,
+        "deliver": {
+          "callId": "0123456789abcdef0123456789abcdef",
+          "from": "0x39581c72b8c7d0de85ff22cf3ae178ae813957aa",
+          "sessionId": "fedcba9876543210fedcba9876543210",
+          "type": "voice_end_v1"
+        },
+        "diagnostic": "deliver"
+      },
+      "localEoa": "0x1111111111111111111111111111111111111111",
+      "recoveredSigner": "0x39581c72b8c7d0de85ff22cf3ae178ae813957aa",
+      "retain": {
+        "callId": "0123456789abcdef0123456789abcdef",
+        "sessionId": "fedcba9876543210fedcba9876543210",
+        "expiresAt": 1763600060000
+      },
+      "plaintext": "{\"signMessage\":\"0xsig\",\"from\":\"0x39581c72b8c7d0de85ff22cf3ae178ae813957aa\",\"text\":\"{\\\"callId\\\":\\\"0123456789abcdef0123456789abcdef\\\",\\\"createdAt\\\":1763599999000,\\\"proto\\\":4,\\\"from\\\":\\\"0x39581c72b8c7d0de85ff22cf3ae178ae813957aa\\\",\\\"sessionId\\\":\\\"fedcba9876543210fedcba9876543210\\\",\\\"to\\\":\\\"0x1111111111111111111111111111111111111111\\\",\\\"type\\\":\\\"voice_end_v1\\\",\\\"expiresAt\\\":1763600060000,\\\"timestamp\\\":1763600000000}\",\"timestamp\":1763600000000}",
+      "id": "deliver_end_signed_text",
+      "nowMs": 1763600000000
+    },
+    {
+      "note": "a signed timeout",
+      "expect": {
+        "admitted": true,
+        "deliver": {
+          "callId": "0123456789abcdef0123456789abcdef",
+          "from": "0x39581c72b8c7d0de85ff22cf3ae178ae813957aa",
+          "sessionId": "fedcba9876543210fedcba9876543210",
+          "type": "voice_call_timeout_v1"
+        },
+        "diagnostic": "deliver"
+      },
+      "localEoa": "0x1111111111111111111111111111111111111111",
+      "recoveredSigner": "0x39581c72b8c7d0de85ff22cf3ae178ae813957aa",
+      "retain": {
+        "callId": "0123456789abcdef0123456789abcdef",
+        "sessionId": "fedcba9876543210fedcba9876543210",
+        "expiresAt": 1763600060000
+      },
+      "plaintext": "{\"signMessage\":\"0xsig\",\"from\":\"0x39581c72b8c7d0de85ff22cf3ae178ae813957aa\",\"text\":\"{\\\"callId\\\":\\\"0123456789abcdef0123456789abcdef\\\",\\\"createdAt\\\":1763599999000,\\\"reason\\\":\\\"timeout\\\",\\\"proto\\\":4,\\\"from\\\":\\\"0x39581c72b8c7d0de85ff22cf3ae178ae813957aa\\\",\\\"sessionId\\\":\\\"fedcba9876543210fedcba9876543210\\\",\\\"to\\\":\\\"0x1111111111111111111111111111111111111111\\\",\\\"type\\\":\\\"voice_call_timeout_v1\\\",\\\"expiresAt\\\":1763600060000,\\\"timestamp\\\":1763600000000}\",\"timestamp\":1763600000000}",
+      "id": "deliver_timeout_signed_text",
+      "nowMs": 1763600000000
+    },
+    {
+      "note": "a signed end carried as standard base64",
+      "expect": {
+        "admitted": true,
+        "deliver": {
+          "callId": "0123456789abcdef0123456789abcdef",
+          "from": "0x39581c72b8c7d0de85ff22cf3ae178ae813957aa",
+          "sessionId": "fedcba9876543210fedcba9876543210",
+          "type": "voice_end_v1"
+        },
+        "diagnostic": "deliver"
+      },
+      "localEoa": "0x1111111111111111111111111111111111111111",
+      "recoveredSigner": "0x39581c72b8c7d0de85ff22cf3ae178ae813957aa",
+      "retain": {
+        "callId": "0123456789abcdef0123456789abcdef",
+        "sessionId": "fedcba9876543210fedcba9876543210",
+        "expiresAt": 1763600060000
+      },
+      "plaintext": "{\"signMessage\":\"0xsig\",\"from\":\"0x39581c72b8c7d0de85ff22cf3ae178ae813957aa\",\"text\":\"eyJjYWxsSWQiOiIwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZiIsImNyZWF0ZWRBdCI6MTc2MzU5OTk5OTAwMCwicHJvdG8iOjQsImZyb20iOiIweDM5NTgxYzcyYjhjN2QwZGU4NWZmMjJjZjNhZTE3OGFlODEzOTU3YWEiLCJzZXNzaW9uSWQiOiJmZWRjYmE5ODc2NTQzMjEwZmVkY2JhOTg3NjU0MzIxMCIsInRvIjoiMHgxMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExIiwidHlwZSI6InZvaWNlX2VuZF92MSIsImV4cGlyZXNBdCI6MTc2MzYwMDA2MDAwMCwidGltZXN0YW1wIjoxNzYzNjAwMDAwMDAwfQ==\",\"timestamp\":1763600000000}",
+      "id": "deliver_base64_signed_end",
+      "nowMs": 1763600000000
+    },
+    {
+      "note": "a signed end one layer deep, retained",
+      "expect": {
+        "admitted": true,
+        "deliver": {
+          "callId": "0123456789abcdef0123456789abcdef",
+          "from": "0x39581c72b8c7d0de85ff22cf3ae178ae813957aa",
+          "sessionId": "fedcba9876543210fedcba9876543210",
+          "type": "voice_end_v1"
+        },
+        "diagnostic": "deliver"
+      },
+      "localEoa": "0x1111111111111111111111111111111111111111",
+      "recoveredSigner": "0x39581c72b8c7d0de85ff22cf3ae178ae813957aa",
+      "retain": {
+        "callId": "0123456789abcdef0123456789abcdef",
+        "sessionId": "fedcba9876543210fedcba9876543210",
+        "expiresAt": 1763600060000
+      },
+      "plaintext": "{\"signMessage\":\"0xsig\",\"from\":\"0x39581c72b8c7d0de85ff22cf3ae178ae813957aa\",\"text\":\"{\\\"text\\\":\\\"{\\\\\\\"callId\\\\\\\":\\\\\\\"0123456789abcdef0123456789abcdef\\\\\\\",\\\\\\\"createdAt\\\\\\\":1763599999000,\\\\\\\"proto\\\\\\\":4,\\\\\\\"from\\\\\\\":\\\\\\\"0x39581c72b8c7d0de85ff22cf3ae178ae813957aa\\\\\\\",\\\\\\\"sessionId\\\\\\\":\\\\\\\"fedcba9876543210fedcba9876543210\\\\\\\",\\\\\\\"to\\\\\\\":\\\\\\\"0x1111111111111111111111111111111111111111\\\\\\\",\\\\\\\"type\\\\\\\":\\\\\\\"voice_end_v1\\\\\\\",\\\\\\\"expiresAt\\\\\\\":1763600060000,\\\\\\\"timestamp\\\\\\\":1763600000000}\\\"}\",\"timestamp\":1763600000000}",
+      "id": "deliver_shallow_one_layer_signed_end",
+      "nowMs": 1763600000000
+    },
+    {
+      "note": "a signed end three layers deep, retained",
+      "expect": {
+        "admitted": true,
+        "deliver": {
+          "callId": "0123456789abcdef0123456789abcdef",
+          "from": "0x39581c72b8c7d0de85ff22cf3ae178ae813957aa",
+          "sessionId": "fedcba9876543210fedcba9876543210",
+          "type": "voice_end_v1"
+        },
+        "diagnostic": "deliver"
+      },
+      "localEoa": "0x1111111111111111111111111111111111111111",
+      "recoveredSigner": "0x39581c72b8c7d0de85ff22cf3ae178ae813957aa",
+      "retain": {
+        "callId": "0123456789abcdef0123456789abcdef",
+        "sessionId": "fedcba9876543210fedcba9876543210",
+        "expiresAt": 1763600060000
+      },
+      "plaintext": "{\"signMessage\":\"0xsig\",\"from\":\"0x39581c72b8c7d0de85ff22cf3ae178ae813957aa\",\"text\":\"{\\\"text\\\":\\\"{\\\\\\\"text\\\\\\\":\\\\\\\"{\\\\\\\\\\\\\\\"text\\\\\\\\\\\\\\\":\\\\\\\\\\\\\\\"{\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"callId\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\":\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"0123456789abcdef0123456789abcdef\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\",\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"createdAt\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\":1763599999000,\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"proto\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\":4,\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"from\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\":\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"0x39581c72b8c7d0de85ff22cf3ae178ae813957aa\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\",\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"sessionId\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\":\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"fedcba9876543210fedcba9876543210\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\",\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"to\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\":\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"0x1111111111111111111111111111111111111111\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\",\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"type\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\":\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"voice_end_v1\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\",\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"expiresAt\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\":1763600060000,\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"timestamp\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\":1763600000000}\\\\\\\\\\\\\\\"}\\\\\\\"}\\\"}\",\"timestamp\":1763600000000}",
+      "id": "deliver_depth3_signed_end_retained",
+      "nowMs": 1763600000000
+    },
+    {
+      "note": "a signed array whose first hit is a retained end",
+      "expect": {
+        "admitted": true,
+        "deliver": {
+          "callId": "0123456789abcdef0123456789abcdef",
+          "from": "0x39581c72b8c7d0de85ff22cf3ae178ae813957aa",
+          "sessionId": "fedcba9876543210fedcba9876543210",
+          "type": "voice_end_v1"
+        },
+        "diagnostic": "deliver"
+      },
+      "localEoa": "0x1111111111111111111111111111111111111111",
+      "recoveredSigner": "0x39581c72b8c7d0de85ff22cf3ae178ae813957aa",
+      "retain": {
+        "callId": "0123456789abcdef0123456789abcdef",
+        "sessionId": "fedcba9876543210fedcba9876543210",
+        "expiresAt": 1763600060000
+      },
+      "plaintext": "{\"signMessage\":\"0xsig\",\"from\":\"0x39581c72b8c7d0de85ff22cf3ae178ae813957aa\",\"text\":\"[{\\\"callId\\\":\\\"0123456789abcdef0123456789abcdef\\\",\\\"createdAt\\\":1763599999000,\\\"proto\\\":4,\\\"from\\\":\\\"0x39581c72b8c7d0de85ff22cf3ae178ae813957aa\\\",\\\"sessionId\\\":\\\"fedcba9876543210fedcba9876543210\\\",\\\"to\\\":\\\"0x1111111111111111111111111111111111111111\\\",\\\"type\\\":\\\"voice_end_v1\\\",\\\"expiresAt\\\":1763600060000,\\\"timestamp\\\":1763600000000},{\\\"callId\\\":\\\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\\",\\\"createdAt\\\":1763599999000,\\\"reason\\\":\\\"busy\\\",\\\"proto\\\":4,\\\"from\\\":\\\"0x39581c72b8c7d0de85ff22cf3ae178ae813957aa\\\",\\\"sessionId\\\":\\\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\\\",\\\"to\\\":\\\"0x1111111111111111111111111111111111111111\\\",\\\"type\\\":\\\"voice_call_reject_v1\\\",\\\"expiresAt\\\":1763600060000,\\\"timestamp\\\":1763600000000}]\",\"timestamp\":1763600000000}",
+      "id": "deliver_array_first_hit_end",
+      "nowMs": 1763600000000
+    },
+    {
+      "note": "a signed end whose call is not retained",
+      "expect": {
+        "admitted": false,
+        "deliver": null,
+        "diagnostic": "session"
+      },
+      "localEoa": "0x1111111111111111111111111111111111111111",
+      "recoveredSigner": "0x39581c72b8c7d0de85ff22cf3ae178ae813957aa",
+      "retain": null,
+      "plaintext": "{\"signMessage\":\"0xsig\",\"from\":\"0x39581c72b8c7d0de85ff22cf3ae178ae813957aa\",\"text\":\"{\\\"callId\\\":\\\"0123456789abcdef0123456789abcdef\\\",\\\"createdAt\\\":1763599999000,\\\"proto\\\":4,\\\"from\\\":\\\"0x39581c72b8c7d0de85ff22cf3ae178ae813957aa\\\",\\\"sessionId\\\":\\\"fedcba9876543210fedcba9876543210\\\",\\\"to\\\":\\\"0x1111111111111111111111111111111111111111\\\",\\\"type\\\":\\\"voice_end_v1\\\",\\\"expiresAt\\\":1763600060000,\\\"timestamp\\\":1763600000000}\",\"timestamp\":1763600000000}",
+      "id": "refuse_end_call_not_retained",
+      "nowMs": 1763600000000
+    },
+    {
+      "note": "a signed end three layers deep, not retained",
+      "expect": {
+        "admitted": false,
+        "deliver": null,
+        "diagnostic": "session"
+      },
+      "localEoa": "0x1111111111111111111111111111111111111111",
+      "recoveredSigner": "0x39581c72b8c7d0de85ff22cf3ae178ae813957aa",
+      "retain": null,
+      "plaintext": "{\"signMessage\":\"0xsig\",\"from\":\"0x39581c72b8c7d0de85ff22cf3ae178ae813957aa\",\"text\":\"{\\\"text\\\":\\\"{\\\\\\\"text\\\\\\\":\\\\\\\"{\\\\\\\\\\\\\\\"text\\\\\\\\\\\\\\\":\\\\\\\\\\\\\\\"{\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"callId\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\":\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"0123456789abcdef0123456789abcdef\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\",\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"createdAt\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\":1763599999000,\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"proto\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\":4,\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"from\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\":\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"0x39581c72b8c7d0de85ff22cf3ae178ae813957aa\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\",\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"sessionId\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\":\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"fedcba9876543210fedcba9876543210\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\",\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"to\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\":\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"0x1111111111111111111111111111111111111111\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\",\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"type\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\":\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"voice_end_v1\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\",\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"expiresAt\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\":1763600060000,\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"timestamp\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\":1763600000000}\\\\\\\\\\\\\\\"}\\\\\\\"}\\\"}\",\"timestamp\":1763600000000}",
+      "id": "refuse_depth3_signed_end_not_retained",
+      "nowMs": 1763600000000
+    },
+    {
+      "note": "a signed deep end not retained, an unsigned sibling end retained",
+      "expect": {
+        "admitted": false,
+        "deliver": null,
+        "diagnostic": "session"
+      },
+      "localEoa": "0x1111111111111111111111111111111111111111",
+      "recoveredSigner": "0x39581c72b8c7d0de85ff22cf3ae178ae813957aa",
+      "retain": {
+        "callId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "sessionId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "expiresAt": 1763600060000
+      },
+      "plaintext": "{\"signMessage\":\"0xsig\",\"extra\":{\"callId\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"createdAt\":1763599999000,\"proto\":4,\"from\":\"0x39581c72b8c7d0de85ff22cf3ae178ae813957aa\",\"sessionId\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"to\":\"0x1111111111111111111111111111111111111111\",\"type\":\"voice_end_v1\",\"expiresAt\":1763600060000,\"timestamp\":1763600000000},\"from\":\"0x39581c72b8c7d0de85ff22cf3ae178ae813957aa\",\"text\":\"{\\\"text\\\":\\\"{\\\\\\\"text\\\\\\\":\\\\\\\"{\\\\\\\\\\\\\\\"text\\\\\\\\\\\\\\\":\\\\\\\\\\\\\\\"{\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"callId\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\":\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"0123456789abcdef0123456789abcdef\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\",\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"createdAt\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\":1763599999000,\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"proto\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\":4,\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"from\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\":\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"0x39581c72b8c7d0de85ff22cf3ae178ae813957aa\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\",\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"sessionId\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\":\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"fedcba9876543210fedcba9876543210\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\",\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"to\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\":\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"0x1111111111111111111111111111111111111111\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\",\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"type\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\":\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"voice_end_v1\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\",\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"expiresAt\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\":1763600060000,\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"timestamp\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\":1763600000000}\\\\\\\\\\\\\\\"}\\\\\\\"}\\\"}\",\"timestamp\":1763600000000}",
+      "id": "refuse_comp_signed_deep_end_with_live_sibling",
+      "nowMs": 1763600000000
+    },
+    {
+      "note": "a signed array whose first hit is a reject for a call not retained",
+      "expect": {
+        "admitted": false,
+        "deliver": null,
+        "diagnostic": "session"
+      },
+      "localEoa": "0x1111111111111111111111111111111111111111",
+      "recoveredSigner": "0x39581c72b8c7d0de85ff22cf3ae178ae813957aa",
+      "retain": {
+        "callId": "0123456789abcdef0123456789abcdef",
+        "sessionId": "fedcba9876543210fedcba9876543210",
+        "expiresAt": 1763600060000
+      },
+      "plaintext": "{\"signMessage\":\"0xsig\",\"from\":\"0x39581c72b8c7d0de85ff22cf3ae178ae813957aa\",\"text\":\"[{\\\"callId\\\":\\\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\\",\\\"createdAt\\\":1763599999000,\\\"reason\\\":\\\"busy\\\",\\\"proto\\\":4,\\\"from\\\":\\\"0x39581c72b8c7d0de85ff22cf3ae178ae813957aa\\\",\\\"sessionId\\\":\\\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\\\",\\\"to\\\":\\\"0x1111111111111111111111111111111111111111\\\",\\\"type\\\":\\\"voice_call_reject_v1\\\",\\\"expiresAt\\\":1763600060000,\\\"timestamp\\\":1763600000000},{\\\"callId\\\":\\\"0123456789abcdef0123456789abcdef\\\",\\\"createdAt\\\":1763599999000,\\\"proto\\\":4,\\\"from\\\":\\\"0x39581c72b8c7d0de85ff22cf3ae178ae813957aa\\\",\\\"sessionId\\\":\\\"fedcba9876543210fedcba9876543210\\\",\\\"to\\\":\\\"0x1111111111111111111111111111111111111111\\\",\\\"type\\\":\\\"voice_end_v1\\\",\\\"expiresAt\\\":1763600060000,\\\"timestamp\\\":1763600000000}]\",\"timestamp\":1763600000000}",
+      "id": "refuse_array_first_hit_reject_not_retained",
+      "nowMs": 1763600000000
+    },
+    {
+      "note": "a signed end four layers deep, beyond the depth limit",
+      "expect": {
+        "admitted": true,
+        "deliver": null,
+        "diagnostic": "not_control"
+      },
+      "localEoa": "0x1111111111111111111111111111111111111111",
+      "recoveredSigner": "0x39581c72b8c7d0de85ff22cf3ae178ae813957aa",
+      "retain": {
+        "callId": "0123456789abcdef0123456789abcdef",
+        "sessionId": "fedcba9876543210fedcba9876543210",
+        "expiresAt": 1763600060000
+      },
+      "plaintext": "{\"signMessage\":\"0xsig\",\"from\":\"0x39581c72b8c7d0de85ff22cf3ae178ae813957aa\",\"text\":\"{\\\"text\\\":\\\"{\\\\\\\"text\\\\\\\":\\\\\\\"{\\\\\\\\\\\\\\\"text\\\\\\\\\\\\\\\":\\\\\\\\\\\\\\\"{\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"text\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\":\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"{\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"callId\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\":\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"0123456789abcdef0123456789abcdef\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\",\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"createdAt\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\":1763599999000,\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"proto\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\":4,\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"from\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\":\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"0x39581c72b8c7d0de85ff22cf3ae178ae813957aa\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\",\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"sessionId\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\":\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"fedcba9876543210fedcba9876543210\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\",\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"to\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\":\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"0x1111111111111111111111111111111111111111\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\",\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"type\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\":\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"voice_end_v1\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\",\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"expiresAt\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\":1763600060000,\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"timestamp\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\":1763600000000}\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"}\\\\\\\\\\\\\\\"}\\\\\\\"}\\\"}\",\"timestamp\":1763600000000}",
+      "id": "ordinary_beyond_depth_signed_end",
+      "nowMs": 1763600000000
+    },
+    {
+      "note": "text is an object, the signed field is message",
+      "expect": {
+        "admitted": true,
+        "deliver": null,
+        "diagnostic": "not_envelope"
+      },
+      "localEoa": "0x1111111111111111111111111111111111111111",
+      "recoveredSigner": "0x39581c72b8c7d0de85ff22cf3ae178ae813957aa",
+      "retain": {
+        "callId": "0123456789abcdef0123456789abcdef",
+        "sessionId": "fedcba9876543210fedcba9876543210",
+        "expiresAt": 1763600060000
+      },
+      "plaintext": "{\"signMessage\":\"0xsig\",\"from\":\"0x39581c72b8c7d0de85ff22cf3ae178ae813957aa\",\"text\":{\"callId\":\"0123456789abcdef0123456789abcdef\",\"createdAt\":1763599999000,\"proto\":4,\"from\":\"0x39581c72b8c7d0de85ff22cf3ae178ae813957aa\",\"sessionId\":\"fedcba9876543210fedcba9876543210\",\"to\":\"0x1111111111111111111111111111111111111111\",\"type\":\"voice_end_v1\",\"expiresAt\":1763600060000,\"timestamp\":1763600000000},\"message\":\"a message the signature covers\",\"timestamp\":1763600000000}",
+      "id": "ordinary_object_text_with_message",
+      "nowMs": 1763600000000
+    },
+    {
+      "note": "a base64 control with a character outside the alphabet",
+      "expect": {
+        "admitted": true,
+        "deliver": null,
+        "diagnostic": "not_control"
+      },
+      "localEoa": "0x1111111111111111111111111111111111111111",
+      "recoveredSigner": "0x39581c72b8c7d0de85ff22cf3ae178ae813957aa",
+      "retain": {
+        "callId": "0123456789abcdef0123456789abcdef",
+        "sessionId": "fedcba9876543210fedcba9876543210",
+        "expiresAt": 1763600060000
+      },
+      "plaintext": "{\"signMessage\":\"0xsig\",\"from\":\"0x39581c72b8c7d0de85ff22cf3ae178ae813957aa\",\"text\":\"eyJjYWxsSW-QiOiIwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZiIsImNyZWF0ZWRBdCI6MTc2MzU5OTk5OTAwMCwicHJvdG8iOjQsImZyb20iOiIweDM5NTgxYzcyYjhjN2QwZGU4NWZmMjJjZjNhZTE3OGFlODEzOTU3YWEiLCJzZXNzaW9uSWQiOiJmZWRjYmE5ODc2NTQzMjEwZmVkY2JhOTg3NjU0MzIxMCIsInRvIjoiMHgxMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExIiwidHlwZSI6InZvaWNlX2VuZF92MSIsImV4cGlyZXNBdCI6MTc2MzYwMDA2MDAwMCwidGltZXN0YW1wIjoxNzYzNjAwMDAwMDAwfQ==\",\"timestamp\":1763600000000}",
+      "id": "ordinary_base64_outside_character",
+      "nowMs": 1763600000000
+    },
+    {
+      "note": "a byte-order mark before base64 in the signed text",
+      "expect": {
+        "admitted": true,
+        "deliver": null,
+        "diagnostic": "not_control"
+      },
+      "localEoa": "0x1111111111111111111111111111111111111111",
+      "recoveredSigner": "0x39581c72b8c7d0de85ff22cf3ae178ae813957aa",
+      "retain": {
+        "callId": "0123456789abcdef0123456789abcdef",
+        "sessionId": "fedcba9876543210fedcba9876543210",
+        "expiresAt": 1763600060000
+      },
+      "plaintext": "{\"signMessage\":\"0xsig\",\"from\":\"0x39581c72b8c7d0de85ff22cf3ae178ae813957aa\",\"text\":\"\ufeffeyJjYWxsSWQiOiIwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZiIsImNyZWF0ZWRBdCI6MTc2MzU5OTk5OTAwMCwicHJvdG8iOjQsImZyb20iOiIweDM5NTgxYzcyYjhjN2QwZGU4NWZmMjJjZjNhZTE3OGFlODEzOTU3YWEiLCJzZXNzaW9uSWQiOiJmZWRjYmE5ODc2NTQzMjEwZmVkY2JhOTg3NjU0MzIxMCIsInRvIjoiMHgxMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExIiwidHlwZSI6InZvaWNlX2VuZF92MSIsImV4cGlyZXNBdCI6MTc2MzYwMDA2MDAwMCwidGltZXN0YW1wIjoxNzYzNjAwMDAwMDAwfQ==\",\"timestamp\":1763600000000}",
+      "id": "ordinary_bom_prefixed_base64",
+      "nowMs": 1763600000000
+    },
+    {
+      "note": "the signed text has no control, an unsigned sibling holds a retained end",
+      "expect": {
+        "admitted": true,
+        "deliver": null,
+        "diagnostic": "not_control"
+      },
+      "localEoa": "0x1111111111111111111111111111111111111111",
+      "recoveredSigner": "0x39581c72b8c7d0de85ff22cf3ae178ae813957aa",
+      "retain": {
+        "callId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "sessionId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "expiresAt": 1763600060000
+      },
+      "plaintext": "{\"signMessage\":\"0xsig\",\"extra\":{\"callId\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"createdAt\":1763599999000,\"proto\":4,\"from\":\"0x39581c72b8c7d0de85ff22cf3ae178ae813957aa\",\"sessionId\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"to\":\"0x1111111111111111111111111111111111111111\",\"type\":\"voice_end_v1\",\"expiresAt\":1763600060000,\"timestamp\":1763600000000},\"from\":\"0x39581c72b8c7d0de85ff22cf3ae178ae813957aa\",\"text\":\"hello, not a control signal\",\"timestamp\":1763600000000}",
+      "id": "ordinary_unsigned_sibling_only",
+      "nowMs": 1763600000000
+    },
+    {
+      "note": "a signed ordinary text line",
+      "expect": {
+        "admitted": true,
+        "deliver": null,
+        "diagnostic": "not_control"
+      },
+      "localEoa": "0x1111111111111111111111111111111111111111",
+      "recoveredSigner": "0x39581c72b8c7d0de85ff22cf3ae178ae813957aa",
+      "retain": null,
+      "plaintext": "{\"signMessage\":\"0xsig\",\"from\":\"0x39581c72b8c7d0de85ff22cf3ae178ae813957aa\",\"text\":\"hello\",\"timestamp\":1763600000000}",
+      "id": "ordinary_plain_text_line",
+      "nowMs": 1763600000000
+    },
+    {
+      "note": "a signed end at walk depth 7 of BeamioConetChatCallSignal (depth 0 is the signed text; six object keys other than text lead to it); the call is retained, so it is delivered",
+      "expect": {
+        "admitted": true,
+        "deliver": {
+          "callId": "0123456789abcdef0123456789abcdef",
+          "from": "0x39581c72b8c7d0de85ff22cf3ae178ae813957aa",
+          "sessionId": "fedcba9876543210fedcba9876543210",
+          "type": "voice_end_v1"
+        },
+        "diagnostic": "deliver"
+      },
+      "localEoa": "0x1111111111111111111111111111111111111111",
+      "recoveredSigner": "0x39581c72b8c7d0de85ff22cf3ae178ae813957aa",
+      "retain": {
+        "callId": "0123456789abcdef0123456789abcdef",
+        "sessionId": "fedcba9876543210fedcba9876543210",
+        "expiresAt": 1763600060000
+      },
+      "plaintext": "{\"signMessage\":\"0xsig\",\"from\":\"0x39581c72b8c7d0de85ff22cf3ae178ae813957aa\",\"text\":\"{\\\"k\\\":{\\\"k\\\":{\\\"k\\\":{\\\"k\\\":{\\\"k\\\":{\\\"k\\\":{\\\"callId\\\":\\\"0123456789abcdef0123456789abcdef\\\",\\\"createdAt\\\":1763599999000,\\\"proto\\\":4,\\\"from\\\":\\\"0x39581c72b8c7d0de85ff22cf3ae178ae813957aa\\\",\\\"sessionId\\\":\\\"fedcba9876543210fedcba9876543210\\\",\\\"to\\\":\\\"0x1111111111111111111111111111111111111111\\\",\\\"type\\\":\\\"voice_end_v1\\\",\\\"expiresAt\\\":1763600060000,\\\"timestamp\\\":1763600000000}}}}}}}\",\"timestamp\":1763600000000}",
+      "id": "deliver_walk_depth7_signed_end_retained",
+      "nowMs": 1763600000000
+    },
+    {
+      "note": "a signed end at walk depth 8 (seven object keys other than text); the walk stops at depth 8 (MAX_DEPTH), so no control is found and the line is ordinary, though the call is retained",
+      "expect": {
+        "admitted": true,
+        "deliver": null,
+        "diagnostic": "not_control"
+      },
+      "localEoa": "0x1111111111111111111111111111111111111111",
+      "recoveredSigner": "0x39581c72b8c7d0de85ff22cf3ae178ae813957aa",
+      "retain": {
+        "callId": "0123456789abcdef0123456789abcdef",
+        "sessionId": "fedcba9876543210fedcba9876543210",
+        "expiresAt": 1763600060000
+      },
+      "plaintext": "{\"signMessage\":\"0xsig\",\"from\":\"0x39581c72b8c7d0de85ff22cf3ae178ae813957aa\",\"text\":\"{\\\"k\\\":{\\\"k\\\":{\\\"k\\\":{\\\"k\\\":{\\\"k\\\":{\\\"k\\\":{\\\"k\\\":{\\\"callId\\\":\\\"0123456789abcdef0123456789abcdef\\\",\\\"createdAt\\\":1763599999000,\\\"proto\\\":4,\\\"from\\\":\\\"0x39581c72b8c7d0de85ff22cf3ae178ae813957aa\\\",\\\"sessionId\\\":\\\"fedcba9876543210fedcba9876543210\\\",\\\"to\\\":\\\"0x1111111111111111111111111111111111111111\\\",\\\"type\\\":\\\"voice_end_v1\\\",\\\"expiresAt\\\":1763600060000,\\\"timestamp\\\":1763600000000}}}}}}}}\",\"timestamp\":1763600000000}",
+      "id": "ordinary_walk_depth8_signed_end_beyond_limit",
+      "nowMs": 1763600000000
+    }
+  ],
+  "layer": "sdk_inbound_pipeline"
+}

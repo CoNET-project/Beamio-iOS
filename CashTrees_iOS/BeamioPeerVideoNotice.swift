@@ -38,7 +38,6 @@ enum BeamioPeerVideoNotice {
 		if state == .active {
 			// Beamio is in front: the call screen shows the video.
 			seenForCallId = model.callId
-			crumb("peer-video-notice-skip:active")
 			return
 		}
 		// Inactive is a short transition (unlock, CallKit banner); the next
@@ -57,17 +56,9 @@ enum BeamioPeerVideoNotice {
 		// No sound: call audio is playing.
 		content.sound = nil
 		content.userInfo = ["type": notificationType]
-		let hasTag = !model.tag.isEmpty
 		let request = UNNotificationRequest(identifier: requestId, content: content, trigger: nil)
 		let center = UNUserNotificationCenter.current()
-		center.add(request) { error in
-			// Without alert permission iOS drops the notice silently; log why.
-			center.getNotificationSettings { settings in
-				crumb(
-					"peer-video-notice-post:appState=\(state.rawValue):tag=\(hasTag ? "yes" : "no"):auth=\(settings.authorizationStatus.rawValue):alert=\(settings.alertSetting.rawValue):lock=\(settings.lockScreenSetting.rawValue):err=\(error == nil ? "-" : "yes")"
-				)
-			}
-		}
+		center.add(request) { _ in }
 	}
 
 	/// The user tapped the notice. Returns true when it was ours.
@@ -76,9 +67,6 @@ enum BeamioPeerVideoNotice {
 		guard (userInfo["type"] as? String) == notificationType else { return false }
 		DispatchQueue.main.async {
 			let model = BeamioInCallScreenModel.shared
-			crumb(
-				"peer-video-notice-tap:live=\(model.live ? "yes" : "no"):appState=\(UIApplication.shared.applicationState.rawValue)"
-			)
 			if model.live {
 				seenForCallId = model.callId
 				model.ensureSurfaceVisible(source: "peer-video-notice")
@@ -105,7 +93,6 @@ enum BeamioPeerVideoNotice {
 		let center = UNUserNotificationCenter.current()
 		center.removeDeliveredNotifications(withIdentifiers: [requestId])
 		center.removePendingNotificationRequests(withIdentifiers: [requestId])
-		crumb("peer-video-notice-clear:\(reason)")
 	}
 
 	/// Once Beamio is in front, its call screen shows the video; drop the notice.
@@ -122,9 +109,4 @@ enum BeamioPeerVideoNotice {
 		}
 	}
 
-	private static func crumb(_ line: String) {
-		NSLog("[BeamioPeerVideo] %@", line)
-		BeamioVoipIncomingBootstrap.shared.callKit.writeBusyQaBreadcrumb(line)
-		BeamioNativeVoiceSignaling.qaTrail(line)
-	}
 }

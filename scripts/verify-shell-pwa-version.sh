@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Pre-pack PWA version gate for the Beamio shells (owner rule 2026-11-11).
 # A shell must embed the latest RELEASED PWA, or a strictly higher version
-# that is either an explicitly approved release or a local unreleased test.
+# that is an explicitly approved release.
 # Read-only: never changes the project, the ZIP, OTA or production.
 #
 # "Released" = the live OTA manifest (default https://beamio.ca/app/update.json):
@@ -18,8 +18,6 @@
 #   --released-url URL        manifest URL (default above)
 #   --released-ver X --released-sha HEX --released-source TEXT
 #                             offline override of the released version (all three)
-#   --unreleased-test         allow a version above released, labelled
-#                             "UNRELEASED TEST / 未发布测试" (local test shells only)
 #   --approved-ver X --approved-sha HEX --approval TEXT
 #                             allow a version above released when it is exactly this
 #                             approved release (version and SHA-256 must both match)
@@ -29,10 +27,8 @@
 #                             "project-owner"; version X.Y.Z; zip_sha256 64 lowercase hex; void a list; and
 #                             owner_freeze_approval a bare file name. not_an_official_freeze, not_for_release,
 #                             not_for_store and not_for_ota must be absent or JSON false. Duplicate JSON keys
-#                             are refused. Then its version+zip_sha256 pass as FROZEN (not yet released) without
-#                             --unreleased-test; its "void" list joins the void ZIPs. Same version, other bytes -> FAIL.
-#                             QA candidates (status "qa-candidate") never go here: check them with
-#                             --unreleased-test and no --freeze-manifest.
+#                             are refused. Then its version+zip_sha256 pass as FROZEN (not yet released); its "void"
+#                             list joins the void ZIPs. Same version, other bytes -> FAIL.
 #   --approval-dir DIR        the dedicated directory of owner approval records (required with --freeze-manifest).
 #                             The record is a separate file here, never the manifest and never outside this
 #                             directory; it must hold these whole lines once each: OWNER FREEZE APPROVAL,
@@ -42,17 +38,12 @@
 #                             complete one. The record needs no signature and need not be submitted by the project
 #                             owner in person, so the gate adds no signature check.
 #                             Test fixtures are labelled "FIXTURE，非真实批准" and are never approval.
-#   --qa-manifest FILE        QA candidate manifest (status "qa-candidate", not_frozen JSON true, not_for_release /
-#                             not_for_store / not_for_ota JSON true, freeze_kind "qa-candidate-not-frozen", release_state
-#                             saying NOT FROZEN). Needs --unreleased-test; cannot be combined with --freeze-manifest or
-#                             --approved-*. It binds ONE ZIP: the ZIP's version and sha256 must equal the manifest's, else
-#                             FAIL. The verdict is QA (hash and single-ZIP check only): never FROZEN, never a formal package.
-#
+
 # Void ZIPs (withdrawn 0.52.931 30f08316..., 0.52.932 005baca0...) always FAIL.
 # The manifest filename must be exactly SilentPassUI-<ver>.zip; any read error FAILs.
 # Rules: ver < released -> FAIL. ver == released -> SHA-256 must equal the
-# released ZIP. ver > released -> FAIL unless --approved-* matches or
-# --unreleased-test is given. Exit: 0 pass, 1 fail, 2 usage error.
+# released ZIP. ver > released -> FAIL unless --approved-* matches.
+# Exit: 0 pass, 1 fail, 2 usage error.
 
 set -euo pipefail
 # Hardening: git environment overrides must not redirect the identity check to another repository.
@@ -64,7 +55,7 @@ need_arg() { if [[ $# -lt 2 || -z "$2" ]]; then echo "error: $1 needs a value" >
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
-usage() { sed -n '2,57p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '2,48p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 [[ $# -ge 1 ]] || usage
 MODE="$1"; shift
 case "$MODE" in zip|android-prebuild|android-artifact|ios-prebuild|ios-artifact) ;; -h|--help) usage ;; *) echo "error: unknown mode $MODE" >&2; exit 2 ;; esac
@@ -132,7 +123,7 @@ ios_identity_check() {  # $1 = --ios-root as given; returns 0 when identity is e
 	# (4) clean working tree (untracked files count)
 	# Known limitation: git status --porcelain does not list gitignored files, so a gitignored build product (for example
 	# Vendor/X19) does not make the root dirty. Untracked and modified tracked files do. The ZIP content is checked by the single-ZIP gate,
-	# not here. The genuine-root pass on the real iOS checkout is checked in QA, not by this test.
+	# not here. The genuine-root pass on the real iOS checkout is checked in the release review, not by this test.
 	st="$(git -C "$real" status --porcelain 2>/dev/null)" || { echo "FAIL: cannot read git status of $real: refused" >&2; return 1; }
 	[[ -z "$st" ]] || { echo "FAIL: iOS root $real has uncommitted or untracked changes: refused" >&2; return 1; }
 	# (5) full HEAD hash for the receipt
@@ -150,9 +141,8 @@ ios_mode() {
 			--resources) need_arg "$1" "${2-}"; RES="$2"; shift 2 ;;
 			--sha256) need_arg "$1" "${2-}"; SHA_IN="$2"; shift 2 ;;
 			--ver) need_arg "$1" "${2-}"; VER_IN="$2"; shift 2 ;;
-			--unreleased-test) PASS+=("$1"); shift ;;
 			--approved-ver|--approved-sha|--approval) need_arg "$1" "${2-}"; HAS_APPROVED=1; PASS+=("$1" "$2"); shift 2 ;;
-			--freeze-manifest|--approval-dir|--qa-manifest|--released-url|--released-ver|--released-sha|--released-source)
+			--freeze-manifest|--approval-dir|--released-url|--released-ver|--released-sha|--released-source)
 				need_arg "$1" "${2-}"; PASS+=("$1" "$2"); shift 2 ;;
 			--*) echo "error: unknown option $1" >&2; exit 2 ;;
 			*) ART+=("$1"); shift ;;
@@ -160,10 +150,6 @@ ios_mode() {
 	done
 	[[ -n "$IOS_ROOT" ]] || { echo "error: $MODE needs --ios-root DIR (the iOS repository root, pinned in the caller)" >&2; exit 2; }
 	ios_identity_check "$IOS_ROOT" || exit 1
-	# unreleased test builds above the released version need a freeze or QA manifest
-	if [[ " ${PASS[*]+${PASS[*]}} " == *" --unreleased-test "* ]] && [[ " ${PASS[*]+${PASS[*]}} " != *" --freeze-manifest "* && " ${PASS[*]+${PASS[*]}} " != *" --qa-manifest "* ]]; then
-		echo "FAIL: --unreleased-test needs --freeze-manifest or --qa-manifest in an iOS mode" >&2; exit 1
-	fi
 	[[ -d "$IOS_ROOT" ]] || { echo "FAIL: iOS root not found: $IOS_ROOT" >&2; exit 1; }
 	# dependency self-check: the iOS single-ZIP gate must be the reviewed file (sha256 pinned)
 	# the iOS repository copy is the authority for the iOS single-ZIP gate
@@ -262,29 +248,6 @@ PYV
 	[[ "$ZVER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "FAIL: the ZIP has no readable X.Y.Z version in update.json" >&2; exit 1; }
 	[[ -z "$VER_IN" || "$VER_IN" == "$ZVER" ]] || { echo "FAIL: --ver $VER_IN does not match the ZIP version $ZVER" >&2; exit 1; }
 	[[ -z "$SHA_IN" || "$SHA_IN" == "$FILE_SHA" ]] || { echo "FAIL: --sha256 does not match the ZIP bytes" >&2; exit 1; }
-	# QA-only branch: a QA manifest given explicitly skips the DELEGATED judgement only.
-	# The single-ZIP gate, the ZIP/QA-manifest hash binding and the ZIP's own version still run. The result is never a formal
-	# pass: exit 4 with "QA ONLY - NOT FROZEN". A frozen root manifest is ignored here (no mixing of the two paths).
-	if [[ " ${PASS[*]+${PASS[*]}} " == *" --qa-manifest "* ]]; then
-		[[ " ${PASS[*]+${PASS[*]}} " != *" --freeze-manifest "* ]] || { echo "FAIL: --qa-manifest and --freeze-manifest cannot be combined" >&2; exit 1; }
-		[[ $HAS_APPROVED -eq 0 ]] || { echo "FAIL: --qa-manifest cannot be combined with --approved-*" >&2; exit 1; }
-		set +e
-		"$SELF" zip "$ZIP_PATH" ${PASS[@]+"${PASS[@]}"} --unreleased-test
-		QRC=$?
-		set -e
-		[[ $QRC -eq 4 ]] || { echo "RESULT: FAIL (QA manifest refused; not a QA pass)" >&2; exit 1; }
-		set +e
-		if [[ "$MODE" == ios-prebuild ]]; then
-			"$IOSZ" pre --resources "$RES" --sha256 "$FILE_SHA" --ver "$ZVER"
-		else
-			"$IOSZ" post --sha256 "$FILE_SHA" --ver "$ZVER" ${ART[@]+"${ART[@]}"}
-		fi
-		IRC=$?
-		set -e
-		[[ $IRC -eq 0 ]] || { echo "RESULT: FAIL (iOS single-ZIP gate, QA path)" >&2; exit 1; }
-		echo "RESULT: QA ONLY - NOT FROZEN (--qa-manifest; not_for_release; not a delegated freeze; never a formal pass)"
-		exit 4
-	fi
 	# 1. delegated check (exit 0 PASS, 1 REFUSED, 3 NO DELEGATION)
 	set +e
 	DELEG_JSON="$(python3 -I "$SCRIPT_DIR/verify-delegated-freeze.py" --shell ios --shell-root "$IOS_ROOT" --zip "$ZIP_PATH")"
@@ -298,7 +261,7 @@ PYV
 		DSHA="$(printf '%s' "$DELEG_JSON" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["approval_txt_sha256"])')"
 		"$SELF" zip "$ZIP_PATH" --approved-ver "$DVER" --approved-sha "$FILE_SHA" --approval "PM DELEGATED FREEZE approval_txt_sha256=$DSHA" || { echo "RESULT: FAIL (released-version gate)" >&2; exit 1; }
 	else
-		# no delegation: the owner / unreleased rules, passed through to this script's zip mode
+		# no delegation: the owner rules, passed through to this script's zip mode
 		"$SELF" zip "$ZIP_PATH" ${PASS[@]+"${PASS[@]}"} || { echo "RESULT: FAIL (released-version gate)" >&2; exit 1; }
 		DVER="$ZVER"
 	fi
@@ -315,7 +278,7 @@ if [[ "$MODE" == ios-prebuild || "$MODE" == ios-artifact ]]; then
 fi
 
 URL="https://beamio.ca/app/update.json"  # strict TLS
-RVER="" RSHA="" RSRC="" TEST=0 AVER="" ASHA="" AREF="" FMAN="" APPR="" QMAN=""
+RVER="" RSHA="" RSRC="" AVER="" ASHA="" AREF="" FMAN="" APPR=""
 APP_DIR="$REPO_ROOT/src/CaehTrees/app"
 FILES=()
 while [[ $# -gt 0 ]]; do
@@ -324,13 +287,11 @@ while [[ $# -gt 0 ]]; do
 		--released-ver) need_arg "$1" "${2-}"; RVER="$2"; shift 2 ;;
 		--released-sha) need_arg "$1" "${2-}"; RSHA="$2"; shift 2 ;;
 		--released-source) need_arg "$1" "${2-}"; RSRC="$2"; shift 2 ;;
-		--unreleased-test) TEST=1; shift ;;
 		--approved-ver) need_arg "$1" "${2-}"; AVER="$2"; shift 2 ;;
 		--approved-sha) need_arg "$1" "${2-}"; ASHA="$2"; shift 2 ;;
 		--approval) need_arg "$1" "${2-}"; AREF="$2"; shift 2 ;;
 		--freeze-manifest) need_arg "$1" "${2-}"; FMAN="$2"; shift 2 ;;
 		--approval-dir) need_arg "$1" "${2-}"; APPR="$2"; shift 2 ;;
-		--qa-manifest) need_arg "$1" "${2-}"; QMAN="$2"; shift 2 ;;
 		--app-dir) need_arg "$1" "${2-}"; APP_DIR="$2"; shift 2 ;;
 		-h|--help) usage ;;
 		--*) echo "error: unknown option $1" >&2; exit 2 ;;
@@ -343,9 +304,6 @@ fi
 if [[ -n "$AVER$ASHA$AREF" && ( -z "$AVER" || -z "$ASHA" || -z "$AREF" ) ]]; then
 	echo "error: --approved-ver, --approved-sha and --approval go together" >&2; exit 2
 fi
-if [[ -n "$QMAN" && "$TEST" != 1 ]]; then echo "FAIL: --qa-manifest needs --unreleased-test: a QA candidate is never a freeze or a formal package" >&2; exit 1; fi
-if [[ -n "$QMAN" && -n "$FMAN" ]]; then echo "FAIL: --qa-manifest and --freeze-manifest cannot be combined" >&2; exit 1; fi
-if [[ -n "$QMAN" && -n "$AVER$ASHA$AREF" ]]; then echo "FAIL: --qa-manifest cannot be combined with --approved-*" >&2; exit 1; fi
 case "$MODE" in
 	zip) [[ ${#FILES[@]} -eq 1 ]] || { echo "error: zip mode takes exactly one ZIP" >&2; exit 2; } ;;
 	android-artifact) [[ ${#FILES[@]} -ge 1 ]] || { echo "error: give at least one .apk/.aab" >&2; exit 2; } ;;
@@ -354,7 +312,7 @@ esac
 
 # --- Android delegated check: the same authority as the iOS modes, before the released-version rules.
 # The Gradle call site is unchanged; the shell root is the parent of the app folder (manifest at <root>/app/pwa-freeze-manifest.json).
-# PASS sets the approved triple for the existing rules below; NO DELEGATION leaves the owner/unreleased path unchanged; REFUSED fails.
+# PASS sets the approved triple for the existing rules below; NO DELEGATION leaves the owner path unchanged; REFUSED fails.
 if [[ "$MODE" == android-prebuild || "$MODE" == android-artifact ]]; then
 	DMOD="$SCRIPT_DIR/verify-delegated-freeze.py"
 	[[ "$(shasum -a 256 "$DMOD" 2>/dev/null | awk '{print $1}')" == "26a43f7f19c3557bb673215815ffdf2a905aed70db2a2c560b4fe5e8c555b270" ]] \
@@ -391,12 +349,10 @@ fi
 set +e
 export PWA_FREEZE_MANIFEST="$FMAN"
 export PWA_FREEZE_APPROVAL_DIR="$APPR"
-export PWA_QA_MANIFEST="$QMAN"
-python3 -I - "$MODE" "$URL" "$RVER" "$RSHA" "$RSRC" "$TEST" "$AVER" "$ASHA" "$AREF" ${FILES[@]+"${FILES[@]}"} <<'PY'
+python3 -I - "$MODE" "$URL" "$RVER" "$RSHA" "$RSRC" "$AVER" "$ASHA" "$AREF" ${FILES[@]+"${FILES[@]}"} <<'PY'
 import hashlib, io, json, os, re, sys, time, urllib.request, zipfile
-mode, url, rver, rsha, rsrc, test, aver, asha, aref = sys.argv[1:10]
-files = sys.argv[10:]
-test = test == "1"
+mode, url, rver, rsha, rsrc, aver, asha, aref = sys.argv[1:9]
+files = sys.argv[9:]
 MAGIC = (b"PK\x03\x04", b"PK\x05\x06")
 # Withdrawn, never-released PWA ZIPs (PWA release line, 2026-11-11). Reject in any mode.
 VOID = {
@@ -521,54 +477,6 @@ if _fm:
     FROZEN = (_m["version"], _m["zip_sha256"])
     for _h in _m["void"]: VOID[_h] = f"voided in {os.path.basename(_fm)}"
     print(f"freeze manifest: ver={FROZEN[0]} sha256={FROZEN[1]} ({os.path.basename(_fm)}) - all freeze conditions met")
-# QA candidate manifest: with --unreleased-test only. It binds ONE ZIP by its version and sha256 and says
-# nothing else: the verdict is QA, NOT FROZEN. It is never a freeze, never a formal package, and never read by --freeze-manifest.
-QA = None
-QA_FREEZE_KIND = "qa-candidate-not-frozen"
-def qa_manifest_refusals(raw, path):
-    """Returns (reasons, parsed manifest). Never raises."""
-    why = []
-    try:
-        m = json.loads(raw.decode("utf-8"), object_pairs_hook=_no_duplicate_keys)
-    except Exception as e:
-        return [f"not valid JSON: {e}"], None
-    if not isinstance(m, dict):
-        return ["not a JSON object"], None
-    def need(k):
-        if k in m: return True
-        why.append(f"{k} is missing")
-        return False
-    if need("status") and m["status"] != "qa-candidate":
-        why.append(f"status is {m['status']!r}, not 'qa-candidate'")
-    if need("not_frozen") and m["not_frozen"] is not True:
-        why.append(f"not_frozen is {m['not_frozen']!r}, not JSON true: a QA manifest must say it is not a freeze")
-    for k in ("not_for_release", "not_for_store", "not_for_ota"):
-        if need(k) and m[k] is not True:
-            why.append(f"{k} is {m[k]!r}, not JSON true")
-    if need("freeze_kind") and m["freeze_kind"] != QA_FREEZE_KIND:
-        why.append(f"freeze_kind is {m['freeze_kind']!r}, not {QA_FREEZE_KIND!r}")
-    if need("release_state") and not (isinstance(m["release_state"], str) and "NOT FROZEN" in m["release_state"]):
-        why.append("release_state must say NOT FROZEN")
-    if need("version"):
-        if not (isinstance(m["version"], str) and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", m["version"])):
-            why.append(f"version {m['version']!r} is not X.Y.Z")
-    if need("zip_sha256"):
-        if not (isinstance(m["zip_sha256"], str) and re.fullmatch(r"[0-9a-f]{64}", m["zip_sha256"])):
-            why.append("zip_sha256 is not 64 lowercase hex characters")
-    return why, m
-_qm = os.environ.get("PWA_QA_MANIFEST", "")
-if _qm:
-    try:
-        with open(_qm, "rb") as _f: _qraw = _f.read()
-    except Exception as _e:
-        print(f"FAIL: qa manifest {_qm} unreadable: {_e}")
-        print("RESULT: FAIL (qa manifest refused)"); sys.exit(1)
-    _qwhy, _qobj = qa_manifest_refusals(_qraw, _qm)
-    if _qwhy:
-        for _w in _qwhy: print(f"FAIL: qa manifest {os.path.basename(_qm)} refused: {_w}")
-        print(f"RESULT: FAIL (qa manifest refused: {len(_qwhy)} reason(s); a QA candidate is not a freeze)"); sys.exit(1)
-    QA = (_qobj["version"], _qobj["zip_sha256"])
-    print(f"qa manifest: ver={QA[0]} sha256={QA[1]} ({os.path.basename(_qm)}) - QA only: hash and single ZIP, NOT FROZEN")
 errors = []
 def fail(m): errors.append(m); print("FAIL: " + m)
 def semver(v):
@@ -647,8 +555,6 @@ def check_zip(label, data):
     if sha in VOID:
         fail(f"{label}: sha256 {sha} is a VOID PWA ZIP ({VOID[sha]}); never embed it"); return
     if not has_index: fail(f"{label}: no index.html at the ZIP root")
-    if QA and (ver != QA[0] or sha != QA[1]):
-        fail(f"{label}: ver {ver}/sha {sha} is not the qa manifest {QA[0]}/{QA[1]} (a QA manifest binds one ZIP)"); return
     sv, rv = semver(ver), semver(released_ver)
     if sv is None: fail(f"{label}: update.json ver {ver!r} is not X.Y.Z"); return
     if sv < rv:
@@ -660,9 +566,7 @@ def check_zip(label, data):
         else:
             print(f"  verdict: OK, embeds the released PWA {ver}")
     else:
-        if QA:
-            print(f"  verdict: QA {ver} - qa-candidate manifest: hash and single ZIP checked only; NOT FROZEN (not a freeze, not a formal package; test shells only)")
-        elif aver and ver == aver and sha == asha.lower():
+        if aver and ver == aver and sha == asha.lower():
             print(f"  verdict: OK, {ver} is above released {released_ver} and is the approved release (approval: {aref})")
         elif aver and (ver != aver or sha != asha.lower()):
             fail(f"{label}: ver {ver}/sha {sha} does not match approved {aver}/{asha.lower()}")
@@ -670,10 +574,8 @@ def check_zip(label, data):
             print(f"  verdict: FROZEN {ver} — the frozen build in the ledger (not yet released; the frozen release candidate)")
         elif FROZEN and ver == FROZEN[0]:
             fail(f"{label}: ver {ver} is the frozen version but sha256 {sha} != frozen {FROZEN[1]} (同号不同包 / same version, different package)")
-        elif test:
-            print(f"  verdict: UNRELEASED TEST / 未发布测试 — {ver} > released {released_ver}; local test shell only, do not ship")
         else:
-            fail(f"{label}: ver {ver} is above released {released_ver}; pass --approved-ver/--approved-sha/--approval for an approved release, or --unreleased-test for a local test shell")
+            fail(f"{label}: ver {ver} is above released {released_ver}; pass --approved-ver/--approved-sha/--approval for an approved release")
 
 for f in files:
     print(f"input: {f}")
@@ -688,26 +590,13 @@ for f in files:
     for name, data in found:
         check_zip(name, data)
 
-# A QA-only result is exit 4 with one label, in every mode. A formal pass stays exit 0.
 if errors:
     print("RESULT: FAIL (%d problem(s))" % len(errors)); sys.exit(1)
-if QA:
-    # the single RESULT line for zip mode; the android chain prints its own final line (one QA conclusion per run)
-    if mode == "zip":
-        print("RESULT: QA ONLY - NOT FROZEN (exit 4; not_for_release; never a formal pass)")
-    else:
-        print("QA manifest checked: hash and single ZIP bound; the chain below decides the final result")
-    sys.exit(4)
 print("RESULT: PASS (version gate)"); sys.exit(0)
 PY
 rc=$?
 set -e
-# QA (exit 4) continues into the Android single-ZIP gate for android modes: the single-ZIP gate must run
-# on a QA candidate too, and its own failure wins. A QA result is returned at the end as exit 4, never as a formal pass.
-ANDROID_QA=0
-if [[ $rc -eq 4 && "$MODE" != zip ]]; then
-	ANDROID_QA=1
-elif [[ $rc -ne 0 ]]; then
+if [[ $rc -ne 0 ]]; then
 	exit $rc
 fi
 
@@ -736,11 +625,7 @@ PY
 	else
 		"$SCRIPT_DIR/verify-android-single-zip.sh" artifact --sha256 "$ZSHA" ${FILES[@]+"${FILES[@]}"} || ARC=$?
 	fi
-	# the single-ZIP gate's failure always wins; a QA candidate that passes the single-ZIP gate is exit 4, a formal pass exit 0
+	# the single-ZIP gate's failure always wins; a pass is exit 0
 	[[ $ARC -eq 0 ]] || exit $ARC
-	if [[ $ANDROID_QA -eq 1 ]]; then
-		echo "RESULT: QA ONLY - NOT FROZEN (exit 4; the Android single-ZIP gate passed; never a formal pass)"
-		exit 4
-	fi
 	exit 0
 fi

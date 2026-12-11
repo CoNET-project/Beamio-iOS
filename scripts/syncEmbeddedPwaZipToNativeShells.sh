@@ -16,8 +16,7 @@
 # Usage:
 #   scripts/syncEmbeddedPwaZipToNativeShells.sh --only ios|android --zip PATH --sha256 HEX
 #       [--ver X.Y.Z]
-#       [--unreleased-test --freeze-manifest FILE | --unreleased-test --qa-manifest FILE |
-#        --unreleased-test --delegated-freeze-manifest FILE | --approved-ver X --approved-sha HEX --approval TEXT]
+#       [--delegated-freeze-manifest FILE | --approved-ver X --approved-sha HEX --approval TEXT]
 #       [--archive-dir DIR] [--ios-resources DIR] [--android-app-dir DIR]
 #
 #   --only           the one shell to write: ios or android (required)
@@ -27,28 +26,14 @@
 #   --sha256         its approved SHA-256; the copy is refused if it differs
 #   --ver            expected update.json "ver" inside the ZIP (optional; when
 #                    omitted, the ZIP's own ver is used for the gates)
-#   --unreleased-test  the ZIP is a frozen, not-yet-released PWA above the
-#                    released version: test shells only (labelled 未发布测试).
-#                    Requires --freeze-manifest.
-#   --freeze-manifest  the PWA integration lead's freeze manifest JSON
-#                    (passed in by path). Before anything
-#                    is written: status must be "frozen", --sha256 must equal its
-#                    zip_sha256, the ZIP's ver must equal its version, and the
-#                    shared checker must pass with it. Both shells keep a copy as
-#                    pwa-freeze-manifest.json next to pwa-embed.lock.
-#   --qa-manifest FILE with --unreleased-test: a QA candidate, NOT FROZEN. Before anything is
-#                    written: status must be "qa-candidate", not_frozen true, freeze_kind
-#                    "qa-candidate-not-frozen", --sha256 must equal its zip_sha256 and the ZIP's ver its
-#                    version. The checker verdict is QA; it never makes a formal package. iOS keeps the copy
-#                    in the same declared input file, and the lock carries qa_manifest_* keys.
-#   --delegated-freeze-manifest FILE with --unreleased-test: the delegated formal freeze
-#                    manifest (freeze_kind pm-delegated-freeze). Cannot be combined with --freeze-manifest,
-#                    --qa-manifest or --approved-*. Before anything is written: the manifest's SHA-256 must be the
-#                    frozen aabe87b9...; the pinned verify-delegated-freeze.py (sha256 26a43f7f...) must return PASS
+#   --delegated-freeze-manifest FILE: the delegated formal freeze
+#                    manifest (freeze_kind pm-delegated-freeze). Cannot be combined with --approved-*.
+#                    Before anything is written: the manifest's SHA-256 must be the
+#                    frozen 3d6f58de...; the pinned verify-delegated-freeze.py (sha256 26a43f7f...) must return PASS
 #                    for this shell in a temporary shell root holding a copy of the manifest (the temporary root is
 #                    removed afterwards); --sha256 must equal the manifest zip_sha256 and the ZIP's ver the manifest
 #                    version. Then the shell gets a byte copy of the manifest and a lock with freeze_* keys plus
-#                    delegated_* keys (no qa_* keys). A NO DELEGATION or REFUSED verdict (including a REVOKED marker)
+#                    delegated_* keys. A NO DELEGATION or REFUSED verdict (including a REVOKED marker)
 #                    refuses the run.
 #   --approved-ver / --approved-sha / --approval
 #                    the ZIP is an approved shell release above the released
@@ -63,8 +48,8 @@
 # Steps: check the ZIP (SHA-256, index.html and update.json at the root, no
 # nested ZIP), check the PWA version rule (scripts/verify-shell-pwa-version.sh:
 # the released PWA = the exact ZIP the live https://beamio.ca/app/update.json
-# names; older, voided, same-version-different-bytes, or higher without a test
-# or approval flag are refused), refuse to write when the selected shell's
+# names; older, voided, same-version-different-bytes, or higher without an
+# approval flag are refused), refuse to write when the selected shell's
 # packaging folder already holds a ZIP other than SilentPassUI.zip, write the
 # fixed-name copy for that shell only, write that shell's declaration
 # pwa-embed.lock (key=value; iOS: next to the Xcode project; Android: <app>/pwa-embed.lock)
@@ -83,7 +68,7 @@
 #
 # Freeze manifest copy: iOS always has pwa-freeze-manifest.json (a declared
 # Xcode input; {"status": "none"} when unused). Android has it only for a
-# frozen ZIP; without --freeze-manifest an older copy is removed, because the
+# delegated formal freeze; without --delegated-freeze-manifest an older copy is removed, because the
 # Android lock gate requires the freeze_* keys whenever the copy exists.
 # Exit 0 = written and the gate passes; 1 = refused or gate failed;
 # 2 = bad usage (including a missing --only).
@@ -95,7 +80,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd -P)"
 ZIP_NAME="SilentPassUI.zip"
 # Delegated formal freeze: the shared checker's reviewed sha256 and the frozen manifest's sha256.
 DELEG_CHECKER_PIN="26a43f7f19c3557bb673215815ffdf2a905aed70db2a2c560b4fe5e8c555b270"
-DELEG_MANIFEST_PIN="aabe87b92ae6c7fedca42b8672126479c0673e41a6aec22dae058688e4424a2e"
+DELEG_MANIFEST_PIN="3d6f58debe65ea417ce2a9fa7714d25102ef5673c28ff977c764bb85f66d93ed"
 
 IOS_DIR="${IOS_RESOURCES_DIR:-$REPO_ROOT/src/CashTrees_iOS/CashTrees_iOS/CashTrees_iOS}"
 ANDROID_APP="${ANDROID_APP_DIR:-$REPO_ROOT/src/CaehTrees/app}"
@@ -103,13 +88,10 @@ SRC_ZIP=""
 SHA=""
 VER=""
 ARCHIVE_DIR=""
-UNRELEASED_TEST=0
 APPROVED_VER=""
-QA=""
 APPROVED_SHA=""
 APPROVAL=""
 ONLY=""
-FREEZE=""
 DELEG=""
 
 usage() { sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed '$d' | sed 's/^# \{0,1\}//' >&2; exit 2; }
@@ -122,9 +104,6 @@ while [[ $# -gt 0 ]]; do
 		--sha256) SHA="${2:?--sha256 needs a value}"; shift 2 ;;
 		--ver) VER="${2:?--ver needs a value}"; shift 2 ;;
 		--archive-dir) ARCHIVE_DIR="${2:?--archive-dir needs a value}"; shift 2 ;;
-		--unreleased-test) UNRELEASED_TEST=1; shift ;;
-		--freeze-manifest) FREEZE="${2:?--freeze-manifest needs a file}"; shift 2 ;;
-		--qa-manifest) QA="${2:?--qa-manifest needs a file}"; shift 2 ;;
 		--delegated-freeze-manifest) DELEG="${2:?--delegated-freeze-manifest needs a file}"; shift 2 ;;
 		--approved-ver) APPROVED_VER="${2:?--approved-ver needs a value}"; shift 2 ;;
 		--approved-sha) APPROVED_SHA="${2:?--approved-sha needs a value}"; shift 2 ;;
@@ -142,21 +121,8 @@ case "$ONLY" in
 	*) echo "error: --only must be ios or android (got '$ONLY')" >&2; exit 2 ;;
 esac
 [[ -n "$SRC_ZIP" && -n "$SHA" ]] || { echo "--zip and --sha256 are required" >&2; usage; }
-if [[ "$UNRELEASED_TEST" == "1" && -z "$FREEZE" && -z "$QA" && -z "$DELEG" ]]; then
-	echo "error: --unreleased-test requires --freeze-manifest FILE, --qa-manifest FILE or --delegated-freeze-manifest FILE (only a frozen PWA, or a QA candidate, may go into a shell before release approval)" >&2; exit 2
-fi
 if [[ -n "$DELEG" ]]; then
-	[[ "$UNRELEASED_TEST" == "1" ]] || { echo "error: --delegated-freeze-manifest needs --unreleased-test" >&2; exit 2; }
-	[[ -z "$FREEZE$QA" ]] || { echo "error: --delegated-freeze-manifest cannot be combined with --freeze-manifest or --qa-manifest (nothing was written)" >&2; exit 2; }
 	[[ -z "$APPROVED_VER$APPROVED_SHA$APPROVAL" ]] || { echo "error: --delegated-freeze-manifest cannot be combined with --approved-* (nothing was written)" >&2; exit 2; }
-fi
-if [[ -n "$QA" ]]; then
-	[[ "$UNRELEASED_TEST" == "1" ]] || { echo "--qa-manifest needs --unreleased-test (a QA candidate is never a formal package)" >&2; exit 2; }
-	[[ -z "$FREEZE" ]] || { echo "use either --freeze-manifest or --qa-manifest, not both" >&2; exit 2; }
-	[[ -z "$APPROVED_VER$APPROVED_SHA$APPROVAL" ]] || { echo "--qa-manifest cannot be combined with --approved-*" >&2; exit 2; }
-fi
-if [[ -n "$FREEZE" && "$UNRELEASED_TEST" != "1" ]]; then
-	echo "error: --freeze-manifest is used together with --unreleased-test" >&2; exit 2
 fi
 [[ "$SHA" =~ ^[0-9a-fA-F]{64}$ ]] || { echo "--sha256 must be 64 hex characters" >&2; exit 2; }
 SHA="$(printf '%s' "$SHA" | tr 'A-F' 'a-f')"
@@ -187,64 +153,6 @@ if [[ -n "$VER" && "$INNER_VER" != "$VER" ]]; then
 fi
 VER="$INNER_VER"
 echo "    update.json ver: $VER; index.html present; no nested ZIP"
-
-# --- 1a. Freeze manifest (frozen, not-yet-released PWA) ----------------------
-FREEZE_FILE_SHA=""
-if [[ -n "$FREEZE" ]]; then
-	[[ -f "$FREEZE" ]] || die "freeze manifest not found: $FREEZE"
-	FREEZE="$(cd "$(dirname "$FREEZE")" && pwd -P)/$(basename "$FREEZE")"
-	FREEZE_FILE_SHA="$(shasum -a 256 "$FREEZE" | awk '{print $1}')"
-	FM="$(/usr/bin/python3 -I - "$FREEZE" <<'PYFM'
-import json, sys
-try:
-    m = json.load(open(sys.argv[1], encoding="utf-8"))
-except Exception as e:
-    print("ERR unreadable: %s" % e); sys.exit(0)
-if m.get("status") != "frozen":
-    print("ERR status is %r, not 'frozen'" % m.get("status")); sys.exit(0)
-v, z = m.get("version"), m.get("zip_sha256")
-if not isinstance(v, str) or not v or not isinstance(z, str) or len(z) != 64:
-    print("ERR missing or bad version / zip_sha256"); sys.exit(0)
-print("OK %s %s" % (v, z.lower()))
-PYFM
-)"
-	case "$FM" in
-		OK\ *) read -r _ FM_VER FM_SHA <<< "$FM" ;;
-		*) die "freeze manifest $FREEZE: ${FM#ERR }" ;;
-	esac
-	echo "==> Freeze manifest: $FREEZE (sha256 $FREEZE_FILE_SHA): ver $FM_VER, zip_sha256 $FM_SHA, status frozen"
-	[[ "$SHA" == "$FM_SHA" ]] || die "--sha256 $SHA is not the frozen zip_sha256 $FM_SHA"
-	[[ "$VER" == "$FM_VER" ]] || die "ZIP ver $VER is not the frozen version $FM_VER"
-fi
-
-# --- 1a2. QA candidate manifest: NOT FROZEN, hash and single ZIP only ---
-QA_FILE_SHA=""; QA_VER=""; QA_SHA=""
-if [[ -n "$QA" ]]; then
-	[[ -f "$QA" ]] || die "qa manifest not found: $QA"
-	QA="$(cd "$(dirname "$QA")" && pwd -P)/$(basename "$QA")"
-	QA_FILE_SHA="$(shasum -a 256 "$QA" | awk '{print $1}')"
-	QM="$(/usr/bin/python3 -I - "$QA" <<'PYQA'
-import json, sys
-try:
-    m = json.load(open(sys.argv[1], encoding="utf-8"))
-except Exception as e:
-    print("ERR unreadable: %s" % e); sys.exit(0)
-if not isinstance(m, dict) or m.get("status") != "qa-candidate" or m.get("not_frozen") is not True or m.get("freeze_kind") != "qa-candidate-not-frozen":
-    print("ERR not a QA candidate manifest (status qa-candidate, not_frozen true, freeze_kind qa-candidate-not-frozen)"); sys.exit(0)
-v, z = m.get("version"), m.get("zip_sha256")
-if not isinstance(v, str) or not v or not isinstance(z, str) or len(z) != 64:
-    print("ERR missing or bad version / zip_sha256"); sys.exit(0)
-print("OK %s %s" % (v, z.lower()))
-PYQA
-)"
-	case "$QM" in
-		OK\ *) read -r _ QA_VER QA_SHA <<< "$QM" ;;
-		*) die "qa manifest $QA: ${QM#ERR }" ;;
-	esac
-	echo "==> QA manifest: $QA (sha256 $QA_FILE_SHA): ver $QA_VER, zip_sha256 $QA_SHA, NOT FROZEN (QA only)"
-	[[ "$SHA" == "$QA_SHA" ]] || die "--sha256 $SHA is not the QA zip_sha256 $QA_SHA"
-	[[ "$VER" == "$QA_VER" ]] || die "ZIP ver $VER is not the QA version $QA_VER"
-fi
 
 # --- 1a3. Delegated formal freeze -------------------
 # The manifest is checked by the pinned verify-delegated-freeze.py, run in a temporary shell root that holds a copy of the
@@ -325,27 +233,17 @@ VG_ARGS=(zip "$SRC_ZIP")
 CLASSIFICATION="released"
 if [[ -n "$APPROVED_VER$APPROVED_SHA$APPROVAL" ]]; then
 	[[ -n "$APPROVED_VER" && -n "$APPROVED_SHA" && -n "$APPROVAL" ]] || { echo "--approved-ver, --approved-sha and --approval go together" >&2; exit 2; }
-	[[ "$UNRELEASED_TEST" == "0" ]] || { echo "use either --unreleased-test or --approved-*, not both" >&2; exit 2; }
 	VG_ARGS+=(--approved-ver "$APPROVED_VER" --approved-sha "$APPROVED_SHA" --approval "$APPROVAL")
 	CLASSIFICATION="approved"
 elif [[ -n "$DELEG" ]]; then
 	VG_ARGS+=(--approved-ver "$VER" --approved-sha "$SHA" --approval "PM DELEGATED FREEZE approval_txt_sha256=$DELEG_APPROVAL_SHA")
 	CLASSIFICATION="delegated-freeze"
-elif [[ "$UNRELEASED_TEST" == "1" && -n "$QA" ]]; then
-	VG_ARGS+=(--unreleased-test --qa-manifest "$QA")
-	CLASSIFICATION="qa-candidate"
-elif [[ "$UNRELEASED_TEST" == "1" ]]; then
-	VG_ARGS+=(--unreleased-test --freeze-manifest "$FREEZE")
-	CLASSIFICATION="unreleased-test"
 fi
 echo "==> PWA version rule: $VERSION_GATE ${VG_ARGS[*]}"
 VG_RC=0
 "$VERSION_GATE" "${VG_ARGS[@]}" || VG_RC=$?
-# Exit 4 is a QA-only result. It is accepted only for a qa-candidate run and is
-# never mapped to a formal pass: a formal pass is exit 0. Any other non-zero result refuses the write.
-if [[ $VG_RC -eq 4 && "$CLASSIFICATION" == "qa-candidate" ]]; then
-	echo "==> QA ONLY - NOT FROZEN (gate exit 4): this copy is a QA candidate, never a formal package"
-elif [[ $VG_RC -ne 0 ]]; then
+# A formal pass is exit 0; any other non-zero result refuses the write.
+if [[ $VG_RC -ne 0 ]]; then
 	die "PWA version rule failed (exit $VG_RC; nothing was written)"
 fi
 
@@ -408,13 +306,6 @@ write_lock() {
 		echo "zip_sha256=$SHA"
 		echo "zip_ver=$VER"
 		echo "classification=$CLASSIFICATION"
-		if [[ -n "$FREEZE" ]]; then
-			# File name only: no local absolute path in the lock; the build reads the fixed-name copy.
-			echo "freeze_manifest=$(basename "$FREEZE")"
-			echo "freeze_manifest_sha256=$FREEZE_FILE_SHA"
-			echo "freeze_ver=$FM_VER"
-			echo "freeze_zip_sha256=$FM_SHA"
-		fi
 		if [[ -n "$DELEG" ]]; then
 			# Delegated formal freeze: freeze_* keys carry the same meaning as for the owner freeze (the Android lock gate reads them).
 			echo "freeze_manifest=$(basename "$DELEG")"
@@ -424,13 +315,6 @@ write_lock() {
 			echo "delegated_pass_json_sha256=$DELEG_PASS_SHA"
 			echo "delegated_approval_txt_sha256=$DELEG_APPROVAL_SHA"
 			echo "delegated_checker_sha256=$DELEG_CHECKER_PIN"
-		fi
-		if [[ -n "$QA" ]]; then
-			# File name only: no local absolute path in the lock; the build reads the fixed-name copy.
-			echo "qa_manifest=$(basename "$QA")"
-			echo "qa_manifest_sha256=$QA_FILE_SHA"
-			echo "qa_ver=$QA_VER"
-			echo "qa_zip_sha256=$QA_SHA"
 		fi
 		if [[ "$CLASSIFICATION" == "approved" ]]; then
 			echo "approved_ver=$APPROVED_VER"
@@ -468,7 +352,7 @@ if [[ "$ONLY" == "android" ]]; then
 	write_fixed "$ANDROID_APP/src/main/assets"
 	# Android declaration and freeze manifest copy: <app>/pwa-embed.lock and <app>/pwa-freeze-manifest.json.
 	ANDROID_MANIFEST="$ANDROID_APP/pwa-freeze-manifest.json"
-	ANDROID_MANIFEST_SRC="$FREEZE"
+	ANDROID_MANIFEST_SRC=""
 	if [[ -n "$DELEG" ]]; then ANDROID_MANIFEST_SRC="$DELEG"; fi
 	if [[ -n "$ANDROID_MANIFEST_SRC" ]]; then
 		cp "$ANDROID_MANIFEST_SRC" "$ANDROID_MANIFEST"
@@ -502,12 +386,8 @@ IOS_PROJ="$(cd "$IOS_DIR/.." && pwd)"
 IOS_LOCK="$IOS_PROJ/pwa-embed.lock"
 # Copy of the freeze manifest for the Xcode build phase (it may read only
 # declared inputs inside the project). Always written, so the declared input exists.
-if [[ -n "$FREEZE" ]]; then
-	cp "$FREEZE" "$IOS_PROJ/pwa-freeze-manifest.json"
-elif [[ -n "$DELEG" ]]; then
+if [[ -n "$DELEG" ]]; then
 	cp "$DELEG" "$IOS_PROJ/pwa-freeze-manifest.json"  # byte copy of the delegated frozen manifest
-elif [[ -n "$QA" ]]; then
-	cp "$QA" "$IOS_PROJ/pwa-freeze-manifest.json"  # the QA copy uses the same declared input (NOT FROZEN)
 else
 	echo '{"status": "none"}' > "$IOS_PROJ/pwa-freeze-manifest.json"
 fi

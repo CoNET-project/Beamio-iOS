@@ -56,6 +56,17 @@ private final class ProbeMessageSink: NSObject, WKScriptMessageHandler {
     }
 }
 
+private final class VoiceV4DocumentProbe: NSObject, WKScriptMessageHandler {
+    private(set) var documents: [String] = []
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.frameInfo.isMainFrame, let body = message.body as? [String: Any],
+              body["action"] as? String == "voiceEphemeralPrepare", body["reqId"] as? Int == 7,
+              let id = body["voiceV4DocumentId"] as? String else { return }
+        documents.append(id)
+    }
+}
+
 /// Runs in the simulator's real WKWebView (the same message channel and WKFrameInfo the shell reads).
 @MainActor
 struct PwaWalletSyncOriginProbeTests {
@@ -100,5 +111,44 @@ struct PwaWalletSyncOriginProbeTests {
         if let sub {
             #expect(!PwaWalletSyncTrust.isTrusted(isMainFrame: sub.isMainFrame, scheme: sub.scheme, host: sub.host))
         }
+    }
+
+    @Test func webKitDropsVoiceRepliesFromBeforeReloadOfTheSameURL() async throws {
+        let sink = VoiceV4DocumentProbe()
+        let config = WKWebViewConfiguration()
+        config.setURLSchemeHandler(ProbeSchemeHandler(), forURLScheme: CashTreesPWAScheme.scheme)
+        config.userContentController.add(sink, name: "CashTreesIOS")
+        defer { config.userContentController.removeScriptMessageHandler(forName: "CashTreesIOS") }
+        let injection = CashTreesWebCoordinator.bridgeInjectionScript(nfcStatus: "ok", embeddedVer: "0.53.75", pendingVer: "")
+        config.userContentController.addUserScript(WKUserScript(source: injection, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        config.userContentController.addUserScript(WKUserScript(source: """
+        window.receivedVoiceReplies=[];
+        window.addEventListener('cashtreesios',event=>window.receivedVoiceReplies.push(event.detail));
+        window.CashTreesIOS.voiceEphemeralPrepare({reqId:7});
+        """, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+
+        func waitForDocument(_ count: Int) async throws -> String {
+            let deadline = Date().addingTimeInterval(10)
+            while sink.documents.count < count, Date() < deadline {
+                try await Task.sleep(nanoseconds: 50_000_000)
+            }
+            return try #require(sink.documents.dropFirst(count - 1).first)
+        }
+
+        let webView = WKWebView(frame: .zero, configuration: config)
+        let url = CashTreesPWAScheme.entryURL(path: "/voice-v4.html")
+        webView.load(URLRequest(url: url))
+        let oldId = try await waitForDocument(1)
+        webView.reload()
+        let currentId = try await waitForDocument(2)
+        #expect(webView.url == url)
+        #expect(oldId != currentId)
+        let ack = #"{"type":"ack","reqId":7,"ok":true}"#
+        let oldResult = try await webView.evaluateJavaScript(CashTreesWebCoordinator.bridgeReplyScript(ack, voiceDocumentId: oldId))
+        #expect(oldResult as? Bool == false)
+        let newResult = try await webView.evaluateJavaScript(CashTreesWebCoordinator.bridgeReplyScript(ack, voiceDocumentId: currentId))
+        #expect(newResult as? Bool == true)
+        let received = try await webView.evaluateJavaScript("window.receivedVoiceReplies.length")
+        #expect(received as? Int == 1)
     }
 }

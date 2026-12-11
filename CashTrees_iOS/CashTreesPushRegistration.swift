@@ -223,7 +223,7 @@ enum CashTreesPushRegistration {
 		let center = UNUserNotificationCenter.current()
 		center.requestAuthorization(options: [.badge, .alert, .sound]) { granted, _ in
 			if !granted {
-				CashTreesWebConsoleRelay.logNative("push auth denied or not granted")
+				CashTreesAppLog.appLog("push auth denied or not granted")
 			}
 			DispatchQueue.main.async {
 				ensureRemoteNotificationsRegistered(dropCache: false)
@@ -244,17 +244,17 @@ enum CashTreesPushRegistration {
 	private static func ensureRemoteNotificationsRegistered(dropCache: Bool) {
 		if dropCache {
 			UIApplication.shared.unregisterForRemoteNotifications()
-			CashTreesWebConsoleRelay.logNative("push unregister then re-register")
+			CashTreesAppLog.appLog("push unregister then re-register")
 			DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
 				UIApplication.shared.registerForRemoteNotifications()
-				CashTreesWebConsoleRelay.logNative(
+				CashTreesAppLog.appLog(
 					"push registerForRemoteNotifications boundEoa=\(boundEoa ?? "none")"
 				)
 			}
 			return
 		}
 		UIApplication.shared.registerForRemoteNotifications()
-		CashTreesWebConsoleRelay.logNative(
+		CashTreesAppLog.appLog(
 			"push registerForRemoteNotifications (keep cache) boundEoa=\(boundEoa ?? "none")"
 		)
 	}
@@ -264,7 +264,7 @@ enum CashTreesPushRegistration {
 		let env = signedApsEnvironment()
 		lastDeviceTokenHex = hex
 		UserDefaults.standard.set(env, forKey: alertApsEnvKey)
-		CashTreesWebConsoleRelay.logNative(
+		CashTreesAppLog.appLog(
 			"push didRegister ios aps=\(env) token=\(hex.prefix(16))…\(hex.suffix(4)) len=\(hex.count)"
 		)
 		NSLog("[CashTreesPush] didRegister ios aps=%@ token=%@…", env, String(hex.prefix(12)))
@@ -332,7 +332,7 @@ enum CashTreesPushRegistration {
 	}
 
 	static func handleDidFail(error: Error) {
-		CashTreesWebConsoleRelay.logNative("push register failed: \(error.localizedDescription)")
+		CashTreesAppLog.appLog("push register failed: \(error.localizedDescription)")
 	}
 
 	static func notifyWebOfCachedTokenIfNeeded() {
@@ -351,7 +351,7 @@ enum CashTreesPushRegistration {
 		lastVoipDeviceTokenHex = trimmed
 		UserDefaults.standard.set(env, forKey: voipApsEnvKey)
 		voipReceivedThisProcess = true
-		CashTreesWebConsoleRelay.logNative(
+		CashTreesAppLog.appLog(
 			"push didRegister ios_voip aps=\(env) token=\(trimmed.prefix(16))…\(trimmed.suffix(4))"
 		)
 		NSLog("[CashTreesPush] didRegister ios_voip aps=%@ token=%@…", env, String(trimmed.prefix(12)))

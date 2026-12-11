@@ -5,7 +5,7 @@ import Foundation
 ///
 /// The shell caches our own dial's offer too, with `callerEoa` = our wallet and
 /// `to` = the callee. Checking only `callerEoa` dropped the callee's end on a call
-/// we dialed (RC3b V7: the page ended it about 2 s later instead).
+/// we dialed (the page ended it about 2 s later instead).
 nonisolated enum BeamioCallControlSigner {
 	/// `callerEoa` / `calleeEoa`: from the cached offer ("" when unknown).
 	static func allowed(from: String, callerEoa: String, calleeEoa: String, localEoa: String) -> Bool {

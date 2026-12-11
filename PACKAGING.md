@@ -1,39 +1,41 @@
-# iOS 打包说明（Beamio 壳）
+# Beamio iOS host packaging
 
-## 唯一允许的出包路径
+This file describes how formal iOS packages are built and how the gates are run.
 
-所有 iOS QA 候选与正式包，只能由 `build-qa-adhoc.sh`（或经同一门禁的正式打包脚本）产出。
-IDE 的 Archive、Xcode 直接导出等其他路径产出的包，**不得用于验收、真机、上传或发布**。
+## Product rule (formal)
 
-## 运行
+All formal iOS packages must be produced by `scripts/build-ios-formal.sh` (or another packaging script that uses the same gates). Any other packaging path is refused.
 
-```bash
-export BEAMIO_SHELL_GATE=/绝对路径/verify-shell-pwa-version.sh   # 权威门禁（与 verify-delegated-freeze.py、verify-ios-single-zip.sh 同目录）
-export BEAMIO_PWA_FROZEN_MANIFEST=/绝对路径/冻结清单（第一行为 ZIP sha256）
-./build-qa-adhoc.sh <输出目录>
-```
+## Formal packaging steps
 
-脚本顺序：
+1. Sync the frozen PWA ZIP into the host tree (`scripts/syncEmbeddedPwaZipToNativeShells.sh`).
+2. Run the authoritative gate (`$BEAMIO_SHELL_GATE/verify-shell-pwa-version.sh`) in **ios-prebuild** mode. `scripts/build-ios-formal.sh` accepts **only exit 0** for this stage (`scripts/ios-gate-exit-map.sh` → `gate_exit_decision formal`). Any other exit code is rejected and the formal build stops with exit 1; no IPA is produced.
+3. Build and export the IPA.
+4. Run the same authoritative gate in **ios-artifact** mode against the built `.app` / `.ipa`. Again, only exit 0 is accepted for the formal product.
+5. The formal product file is always named `CashTrees_iOS.ipa` (optional second export: `CashTrees_iOS-<method>.ipa`). `scripts/build-ios-formal.sh` does **not** rename the IPA for non-zero gate results, because those results never reach a successful formal export.
 
-1. 校验门禁钉住哈希（已审门禁版本）：
-   - `verify-shell-pwa-version.sh` `407b6dd922f0fd265d936215457d1daed24f7e5ca8b2b9f21e86b05971100390`
-   - `verify-delegated-freeze.py` `26a43f7f19c3557bb673215815ffdf2a905aed70db2a2c560b4fe5e8c555b270`
-   - `verify-ios-single-zip.sh` `990cb82bbc69949d5fb5606722e6c5e3f32d3d22015f011aad0606ed1bbb3a6a`
-   不符即停止。
-2. `ios-prebuild`（xcodebuild 之前，沙盒外）：退出码 0 为正式，4 为仅 QA（QA-ONLY-NOT-FROZEN），其他失败即停止。
-3. `xcodebuild archive` 与 `-exportArchive`（Release，`BEAMIO_PWA_EXPECTED_ZIP_SHA256` 由冻结清单导出）。
-4. `ios-artifact` 对 `.xcarchive`，并把 `.ipa` 解到临时目录后对 `Payload/*.app` 运行同一门禁。两者都须通过（0 或 4）。
-5. 写回执：产物名、`.ipa` sha256、两次退出码、期望 ZIP sha256。exit 4 时产物名加 `QA-ONLY-NOT-FROZEN-` 前缀，不进验收发布。
+## Required environment
 
-## 回执必附
+The three gate files must match these pins before the formal build runs. Any mismatch stops the build, and the pin checks run before the output directory is created:
 
-- 完整命令与环境变量（不含口令或凭据）。
-- 三个门禁文件的哈希比对结果。
-- `ios-prebuild` 与 `ios-artifact`（`.xcarchive` 及解包 `.ipa`）的退出码。
-- 扫描路径清单（门禁报告的路径）。
-- 产物哈希（`.ipa` sha256，以及 `.xcarchive` 中 `SilentPassUI.zip` 的 sha256）。
+- `verify-shell-pwa-version.sh` `2688b0e49c67563460f6c100aca7b12485400bb0a65143f770d651f4ac8d16b5` (`PIN_GATE`)
+- `verify-delegated-freeze.py` `26a43f7f19c3557bb673215815ffdf2a905aed70db2a2c560b4fe5e8c555b270` (`PIN_FREEZE`)
+- `verify-ios-single-zip.sh` `990cb82bbc69949d5fb5606722e6c5e3f32d3d22015f011aad0606ed1bbb3a6a` (`PIN_SINGLE`)
 
-## 当前状态
+Before any `xcodebuild` call, the `ios-prebuild` gate result must be exit 0. Any other exit code stops the build.
 
-- 门禁对 iOS 根目录做仓库身份校验：根目录必须是登记的 iOS 仓库或其工作树的顶层，且工作区干净（未跟踪文件也算）；不满足即拒绝，本脚本不会出包。
-- 0.53.42 冻结已作废（VOID 8d90212c…），不得用于验收。
+- `BEAMIO_SHELL_GATE` must point at the directory that holds the authoritative gate scripts (`verify-shell-pwa-version.sh`, `verify-delegated-freeze.py`, and the matching single-ZIP helpers).
+- `BEAMIO_PWA_EXPECTED_ZIP_SHA256` must be the 64-hex SHA-256 of the frozen SilentPassUI ZIP that is embedded in the package.
+- For a formal package, the repository-root `pwa-freeze-manifest.json` must match that ZIP (see the freeze / single-ZIP rules).
+
+## Single-ZIP pin (this host)
+
+`scripts/verify-ios-single-zip.sh` is a host-side copy of the single-ZIP gate. Its content SHA-256 must stay pinned to:
+
+`990cb82bbc69949d5fb5606722e6c5e3f32d3d22015f011aad0606ed1bbb3a6a`
+
+If that file changes, update `PIN_SINGLE` in `scripts/build-ios-formal.sh` (near line 47) in the same change and re-run the packaging gates.
+
+## Authority note
+
+The freeze / version / single-ZIP **verdict** always comes from `$BEAMIO_SHELL_GATE`. Host-side copies under `scripts/` are for local wiring and pin checks only; they must not invent a second packaging policy.

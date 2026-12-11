@@ -34,6 +34,16 @@ struct BeamioStrictEndedTests {
 		#expect(!BeamioNativeVoiceSignaling.wasStrictEnded(callId: "sk-c4", sessionId: "sk-s4-other"))
 	}
 
+	@Test func coldV4AnswerDoesNotWaitOnAnEndedCallAndSession() throws {
+		let callId = try #require(VoiceV4UnlockWaits.freshGeneration())
+		let sessionId = try #require(VoiceV4UnlockWaits.freshGeneration())
+		let anotherSessionId = try #require(VoiceV4UnlockWaits.freshGeneration())
+		#expect(VoiceV4HostCall.mayAwaitColdOffer(callId: callId, sessionId: sessionId))
+		BeamioNativeVoiceSignaling.markStrictEnded(callId: callId, sessionId: sessionId)
+		#expect(!VoiceV4HostCall.mayAwaitColdOffer(callId: callId, sessionId: sessionId))
+		#expect(VoiceV4HostCall.mayAwaitColdOffer(callId: callId, sessionId: anotherSessionId))
+	}
+
 	@Test func anEmptySessionWritesNoStrictRecordAndKeepsTheDualKeyRule() {
 		BeamioNativeVoiceSignaling.markLocallyEnded(callId: "sk-c5", sessionId: "")
 		#expect(!BeamioNativeVoiceSignaling.wasStrictEnded(callId: "sk-c5", sessionId: ""))

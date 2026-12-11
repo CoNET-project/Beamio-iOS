@@ -73,8 +73,26 @@ struct CashTreesPWASignedOtaTests {
         // Empty key table: nothing is ever trusted.
         let empty = CashTreesPWAOtaVerifier(trustedKeys: [], shellBuild: 114)
         #expect(empty.verifyManifest(signer.updateJson(good, ver: f.ver, filename: f.filename), referenceVersion: "0.53.48").verdict == .untrustedKey)
-        #expect(CashTreesPWAOtaKeys.production.isEmpty)
+        #expect(CashTreesPWAOtaKeys.production.map(\.keyId) == ["8149e1eadb39d15f"])
         #expect(CashTreesPWAOtaPolicy.enforce)
+    }
+
+    /// The production table holds exactly the owner key. Its keyId is the first 16 hex of SHA-256 over the raw 32-byte
+    /// public key (the verifier derivation), so the id cannot drift from the key material.
+    @Test func productionTableHoldsTheOwnerKeyWithDerivedId() throws {
+        #expect(CashTreesPWAOtaKeys.production.count == 1)
+        let key = try #require(CashTreesPWAOtaKeys.production.first)
+        #expect(key.keyId == "8149e1eadb39d15f")
+        let raw = try #require(Data(base64Encoded: key.publicKeyBase64))
+        #expect(raw.count == 32)
+        #expect(CashTreesPWAOtaVerifier.keyId(of: raw) == key.keyId)
+    }
+
+    /// The QA test keys (golden-vector fixtures only) must never appear in the production table.
+    @Test func productionTableExcludesQaTestKeys() {
+        let ids = CashTreesPWAOtaKeys.production.map(\.keyId)
+        #expect(!ids.contains("250cf19731885996"))
+        #expect(!ids.contains("633f7e7faa3978cd"))
     }
 
     @Test func canonicalZipNameRules() {
@@ -145,13 +163,11 @@ struct CashTreesPWASignedOtaTests {
         let rec = try #require(record(r))
         #expect(rec.selected.ota?.signedFile == "ota-signed/\(ota.tree).json")
         #expect(rec.selected.ota?.keyTableId == CashTreesPWAOtaKeys.tableId([signer.publicKey]))
-        let sigBefore = CashTreesPWAVersion.compareCount
         let s2 = CashTreesPWABundleStore(testRootDir: r, otaKeys: [signer.publicKey])
         let o2 = try s2.coldStart(bundledZip: emb.zip, facts: emb.facts, shellBuild: "114")
         #expect(o2.path == .fast, "\(o2.logLine)")
         #expect(o2.zipReadCount == 0 && o2.unpackCount == 0 && o2.versionCompareCount == 0 && o2.fullDigestCount == 0)
         #expect(s2.signatureChecks == 0)
-        #expect(CashTreesPWAVersion.compareCount == sigBefore)
         #expect(try Data(contentsOf: CashTreesPWAColdStartRecordIO.recordURL(root: r)) == bytes)
         // The bridge identity of the OTA tree (warm-up: one digest, one signature check).
         let warm = s2.warmUpTrust(expectedEmbeddedTree: emb.tree, digest: digest)
@@ -467,4 +483,167 @@ struct CashTreesPWASignedOtaTests {
         #expect(throws: (any Error).self) { try store.promoteStagingToActive() }
         #expect(index(store) == "emb-48")
     }
+
+    // MARK: Path-level refusal (staging / cold-start / apply)
+
+    /// Writes `ota-signed/<tree>.json` with a chosen signature over the fixture payload (same keyId as `signer`).
+    private func writeStoredObject(
+        fixture: OtaBundleFixture, root: URL, signer: OtaTestSigner, signature: Data, keyId: String? = nil
+    ) throws {
+        let signedDir = root.appendingPathComponent("ota-signed", isDirectory: true)
+        try FileManager.default.createDirectory(at: signedDir, withIntermediateDirectories: true)
+        var obj = signer.signedDict(fixture.payload(), keyId: keyId, signature: signature)
+        obj["updateVer"] = fixture.ver
+        obj["updateFilename"] = fixture.filename
+        try JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys])
+            .write(to: signedDir.appendingPathComponent("\(fixture.tree).json"))
+    }
+
+    private func expectStoreError(_ body: () throws -> Void, code: Int) {
+        do {
+            try body()
+            Issue.record("expected CashTreesPWABundleStore error \(code)")
+        } catch let e as NSError {
+            #expect(e.domain == "CashTreesPWABundleStore", "\(e)")
+            #expect(e.code == code, "\(e)")
+        } catch {
+            Issue.record("unexpected error \(error)")
+        }
+    }
+
+    /// Apply (`promoteStagingToActive`) refuses unsigned / bad-signature / wrong-keyId / cross-domain staging (code 403)
+    /// and non-strict updates (code 409). Cold-start drops the same bad staging trees.
+    @Test func applyAndColdStartRefuseUnsignedBadSignatureWrongKeyAndCrossDomain() throws {
+        let signer = OtaTestSigner()
+        let other = OtaTestSigner()
+        let emb = try OtaBundleFixture.make(index: "emb-48", ver: "0.53.48")
+        let s49 = try OtaBundleFixture.make(index: "s-49", ver: "0.53.49")
+        let s48 = try OtaBundleFixture.make(index: "s-48", ver: "0.53.48")
+
+        // Apply: no ota-signed object → 403 (CashTreesPWABundleStore.swift:795-799).
+        do {
+            let r = try root(); defer { try? FileManager.default.removeItem(at: r) }
+            let store = CashTreesPWABundleStore(testRootDir: r, otaKeys: [signer.publicKey])
+            try store.coldStart(bundledZip: emb.zip, facts: emb.facts, shellBuild: "114")
+            try FileManager.default.copyItem(at: s49.dir, to: store.stagingDir)
+            expectStoreError({ try store.promoteStagingToActive() }, code: 403)
+            #expect(index(store) == "emb-48")
+        }
+
+        // Apply: trusted keyId but bad signature bytes → 403.
+        do {
+            let r = try root(); defer { try? FileManager.default.removeItem(at: r) }
+            let store = CashTreesPWABundleStore(testRootDir: r, otaKeys: [signer.publicKey])
+            try store.coldStart(bundledZip: emb.zip, facts: emb.facts, shellBuild: "114")
+            try FileManager.default.copyItem(at: s49.dir, to: store.stagingDir)
+            try writeStoredObject(fixture: s49, root: r, signer: signer, signature: other.signature(s49.payload()))
+            expectStoreError({ try store.promoteStagingToActive() }, code: 403)
+            #expect(index(store) == "emb-48")
+        }
+
+        // Apply: cross-domain (v1) signature under the same keyId → 403.
+        do {
+            let r = try root(); defer { try? FileManager.default.removeItem(at: r) }
+            let store = CashTreesPWABundleStore(testRootDir: r, otaKeys: [signer.publicKey])
+            try store.coldStart(bundledZip: emb.zip, facts: emb.facts, shellBuild: "114")
+            try FileManager.default.copyItem(at: s49.dir, to: store.stagingDir)
+            let v1 = signer.signature(s49.payload(), domain: "beamio-pwa-ota/v1\n")
+            try writeStoredObject(fixture: s49, root: r, signer: signer, signature: v1)
+            expectStoreError({ try store.promoteStagingToActive() }, code: 403)
+            #expect(index(store) == "emb-48")
+        }
+
+        // Apply: wrong keyId (signed by unknown key) → 403.
+        do {
+            let r = try root(); defer { try? FileManager.default.removeItem(at: r) }
+            let store = CashTreesPWABundleStore(testRootDir: r, otaKeys: [signer.publicKey])
+            try store.coldStart(bundledZip: emb.zip, facts: emb.facts, shellBuild: "114")
+            try s49.placeSignedStaging(root: r, signer: other)
+            expectStoreError({ try store.promoteStagingToActive() }, code: 403)
+            #expect(index(store) == "emb-48")
+        }
+
+        // Apply: signed staging not strictly newer → 409 (CashTreesPWABundleStore.swift:801-803).
+        do {
+            let r = try root(); defer { try? FileManager.default.removeItem(at: r) }
+            let store = CashTreesPWABundleStore(testRootDir: r, otaKeys: [signer.publicKey])
+            try store.coldStart(bundledZip: emb.zip, facts: emb.facts, shellBuild: "114")
+            try s48.placeSignedStaging(root: r, signer: signer)
+            expectStoreError({ try store.promoteStagingToActive() }, code: 409)
+            #expect(index(store) == "emb-48")
+        }
+
+        // Cold-start: bad signature / cross-domain / wrong key staging is dropped (classifyStagedLocked L434-445).
+        for label in ["bad-sig", "cross-domain", "wrong-key"] as [String] {
+            let r = try root(); defer { try? FileManager.default.removeItem(at: r) }
+            let store = CashTreesPWABundleStore(testRootDir: r, otaKeys: [signer.publicKey])
+            try FileManager.default.copyItem(at: s49.dir, to: store.stagingDir)
+            switch label {
+            case "bad-sig":
+                try writeStoredObject(fixture: s49, root: r, signer: signer, signature: other.signature(s49.payload()))
+            case "cross-domain":
+                try writeStoredObject(fixture: s49, root: r, signer: signer,
+                                      signature: signer.signature(s49.payload(), domain: "beamio-pwa-ota/v1\n"))
+            default:
+                try s49.writeSignedObject(root: r, signer: other)
+            }
+            let o = try store.coldStart(bundledZip: emb.zip, facts: emb.facts, shellBuild: "114")
+            #expect(o.decision == "installed-first" || o.decision == "kept-identical" || o.selectedOrigin == "embedded", "\(label): \(o.logLine)")
+            #expect(index(store) == "emb-48", "\(label)")
+            #expect(!FileManager.default.fileExists(atPath: store.stagingDir.path), "\(label): staging must be dropped")
+        }
+    }
+
+    /// Staging path byte checks (`verifyBundle`): size and hash mismatches refuse before unpack.
+    @Test func stagingVerifyBundleRefusesSizeAndHashMismatch() throws {
+        let signer = OtaTestSigner()
+        let f = try OtaBundleFixture.make(index: "m", ver: "0.53.49")
+        let v = CashTreesPWAOtaVerifier(trustedKeys: [signer.publicKey], shellBuild: 114)
+        let check = v.verifyManifest(signer.updateJson(f.payload(), ver: f.ver, filename: f.filename), referenceVersion: "0.53.48")
+        let manifest = try #require(check.manifest)
+        #expect(v.verifyBundle(manifest, zip: f.zip) == .ok)
+        let wrongSize = CashTreesPWAOtaManifest(
+            ver: manifest.ver, filename: manifest.filename, sha256: manifest.sha256, size: manifest.size + 1,
+            contentDigest: manifest.contentDigest, minShellIos: manifest.minShellIos, minShellAndroid: manifest.minShellAndroid,
+            issuedAt: manifest.issuedAt, keyId: manifest.keyId, payloadSha256: manifest.payloadSha256
+        )
+        #expect(v.verifyBundle(wrongSize, zip: f.zip) == .sizeMismatch)
+        let wrongHash = CashTreesPWAOtaManifest(
+            ver: manifest.ver, filename: manifest.filename, sha256: String(repeating: "ab", count: 32), size: manifest.size,
+            contentDigest: manifest.contentDigest, minShellIos: manifest.minShellIos, minShellAndroid: manifest.minShellAndroid,
+            issuedAt: manifest.issuedAt, keyId: manifest.keyId, payloadSha256: manifest.payloadSha256
+        )
+        #expect(v.verifyBundle(wrongHash, zip: f.zip) == .hashMismatch)
+    }
+
+    /// Production fixture (`ota-key-fixture-20261206`): keyId 8149e1eadb39d15f verifies; empty table refuses.
+    @Test func productionFixtureSignatureAcceptedByOwnerKeyOnly() throws {
+        // Byte-identical copy of the OTA key fixture update-fixture-signed-8149e1ea.json
+        // (Simulator sandbox cannot read host filesystem paths.)
+        let fixtureJSON = """
+{
+  "ver": "9.9.9",
+  "filename": "SilentPassUI-9.9.9.zip",
+  "signed": {
+    "payload": "eyJ0eXBlIjoiYmVhbWlvLXB3YS1vdGEiLCJ2IjoyLCJ2ZXIiOiI5LjkuOSIsImZpbGVuYW1lIjoiU2lsZW50UGFzc1VJLTkuOS45LnppcCIsInNoYTI1NiI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLCJzaXplIjoxMjMsImNvbnRlbnRBbGciOiJiZWFtaW8tdHJlZS12MSIsImNvbnRlbnREaWdlc3QiOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAyIiwibWluU2hlbGwiOnsiaW9zIjoxLCJhbmRyb2lkIjoxfSwiaXNzdWVkQXQiOjE3OTY1MzM1NTB9",
+    "signatures": [
+      {
+        "keyId": "8149e1eadb39d15f",
+        "sig": "GhJSdDx9eRnLSKdyL7Uc17hPEpjbCwO94ZX6AoyByZtmha/Z2ApPwbPLBVBX+nBNWKAY73J4ddMCUgbiA4IfBw=="
+      }
+    ]
+  }
+}
+"""
+        let data = Data(fixtureJSON.utf8)
+        let prod = CashTreesPWAOtaVerifier(trustedKeys: CashTreesPWAOtaKeys.production, shellBuild: 114)
+        let ok = prod.verifyManifest(data, referenceVersion: "0.53.48")
+        #expect(ok.verdict == .ok, "production key must accept the fixture signature")
+        #expect(ok.manifest?.keyId == "8149e1eadb39d15f")
+        let empty = CashTreesPWAOtaVerifier(trustedKeys: [], shellBuild: 114)
+        #expect(empty.verifyManifest(data, referenceVersion: "0.53.48").verdict == .untrustedKey)
+        let foreign = CashTreesPWAOtaVerifier(trustedKeys: [OtaTestSigner().publicKey], shellBuild: 114)
+        #expect(foreign.verifyManifest(data, referenceVersion: "0.53.48").verdict == .untrustedKey)
+    }
+
 }

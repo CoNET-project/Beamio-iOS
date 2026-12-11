@@ -31,9 +31,15 @@ nonisolated struct CashTreesPWAEmbeddedFacts: Equatable {
 /// Accepts only three numeric segments, each 0 or 1–9 digits without a leading zero. Anything else is an unknown
 /// version (nil): never read as 0.
 nonisolated enum CashTreesPWAVersion {
-    private static let countLock = NSLock()
+    private static let countLock = NSRecursiveLock()
     /// Number of version order comparisons made in this process (observed by tests and the cold-start log).
     private(set) static var compareCount = 0
+    /// Thread-local metered session key. `fullPass` scopes outcome.versionCompareCount to this thread only.
+    private static let sessionKey = "CashTreesPWAVersion.meteredSession"
+
+    private final class SessionCounter: NSObject {
+        var value = 0
+    }
 
     static func parse(_ text: String?) -> [Int]? {
         guard let text, !text.isEmpty else { return nil }
@@ -49,12 +55,38 @@ nonisolated enum CashTreesPWAVersion {
         return out
     }
 
+    /// Begin a thread-local compare meter (nested calls reuse the same counter).
+    static func beginMeteredSession() {
+        countLock.lock()
+        defer { countLock.unlock() }
+        let dict = Thread.current.threadDictionary
+        if dict[sessionKey] == nil {
+            dict[sessionKey] = SessionCounter()
+        }
+    }
+
+    /// End the thread-local meter and return compares counted in this session.
+    @discardableResult
+    static func endMeteredSession() -> Int {
+        countLock.lock()
+        defer { countLock.unlock() }
+        let dict = Thread.current.threadDictionary
+        let value = (dict[sessionKey] as? SessionCounter)?.value ?? 0
+        dict.removeObject(forKey: sessionKey)
+        return value
+    }
+
+    private static func bumpCount() {
+        countLock.lock()
+        compareCount += 1
+        (Thread.current.threadDictionary[sessionKey] as? SessionCounter)?.value += 1
+        countLock.unlock()
+    }
+
     /// One counted comparison: -1 when a < b, 0 when equal, 1 when a > b; nil when either side is unknown (not counted).
     static func order(_ a: String?, _ b: String?) -> Int? {
         guard let x = parse(a), let y = parse(b) else { return nil }
-        countLock.lock()
-        compareCount += 1
-        countLock.unlock()
+        bumpCount()
         for i in 0..<3 where x[i] != y[i] {
             return x[i] < y[i] ? -1 : 1
         }
@@ -64,9 +96,7 @@ nonisolated enum CashTreesPWAVersion {
     /// True when `newVer` is strictly newer than `oldVer`; nil when either side is an unknown version (no comparison made).
     static func isStrictlyNewer(old oldVer: String?, new newVer: String?) -> Bool? {
         guard let o = parse(oldVer), let n = parse(newVer) else { return nil }
-        countLock.lock()
-        compareCount += 1
-        countLock.unlock()
+        bumpCount()
         for i in 0..<3 where n[i] != o[i] {
             return n[i] > o[i]
         }

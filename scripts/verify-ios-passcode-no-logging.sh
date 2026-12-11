@@ -22,7 +22,7 @@ if [[ -n "$hits" ]]; then echo "FAIL: passcode-no-logging: ContentView logs a wh
 hits="$(/usr/bin/python3 -I - "$SRC" <<'PY'
 import os, re, sys
 src = sys.argv[1]
-call = re.compile(r'(\bos_log|\bLogger\(|\bNSLog|\bprint\(|\bdebugPrint|\bdump\(|BeamioQALog\.write|qaTrail\(|logNative\(|\.(debug|info|notice|error|fault|log)\()')
+call = re.compile(r'(\bos_log|\bLogger\(|\bNSLog|\bprint\(|\bdebugPrint|\bdump\(|BeamioQALog\.write|qaTrail\(|logNative\(|appLog\(|appLogBoot\(|\.(debug|info|notice|error|fault|log)\()')
 secret = re.compile(r'passcode|phrase|mnemonic|privatekey|privkey|seed|password|secret')
 ident = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')
 def values(line):

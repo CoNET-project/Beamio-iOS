@@ -1,15 +1,6 @@
 {
-  "originHash" : "76bf8aeaf47727a4e6b53b8db50f39954de0f047b79c696a154e809dfd5ebcdd",
+  "originHash" : "e24758f62f0f122d0130ef9d9fd26c542339010dcb469fd6a53699b09dcfc987",
   "pins" : [
-    {
-      "identity" : "chat-sdk-ios",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/CoNET-project/chat-sdk-ios.git",
-      "state" : {
-        "revision" : "7a5f587d69abbb4d141c9d8ddcb332ce1364ed58",
-        "version" : "0.1.13"
-      }
-    },
     {
       "identity" : "swift-secp256k1",
       "kind" : "remoteSourceControl",

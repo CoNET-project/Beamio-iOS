@@ -10,6 +10,8 @@ private let phraseA = "abandon abandon abandon abandon abandon abandon abandon a
 private let phraseB = "zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo wrong"
 private let eoaA = "0x9858effd232b4033e47d90003d41ec34ecaeda94"
 private let eoaB = "0xfc2077ca7f403cbeca41b1b0f62d91b5ea631b5e"
+/// A synthetic node for the `init` of a test session: loopback, nothing is expected to answer on it.
+private let loopbackNode: [String: Any] = ["ip": "127.0.0.1", "domain": "node.example.invalid", "region": "test", "armoredPublicKey": "synthetic"]
 
 private let referenceA: [(String, String)] = [
         ("", "0x195c2781d9d0611afba721326ff367703626865825ef108cc19da092d14d48bb15ffba03245302210654019fd45cf1378e15474689c2d2aee77ae080266044101b"),
@@ -30,14 +32,14 @@ private final class CountingEngine: PwaWalletSyncEngine {
     private(set) var calls = 0
     init(_ inner: PwaWalletSyncEngine) { self.inner = inner }
 
-    func pwaWalletSync(reqId: Int, seq: Int, eoa: String, phrase: String, reply: @escaping ([String: Any]) -> Void) {
+    func pwaWalletSync(reqId: Int, phrase: String, reply: @escaping ([String: Any]) -> Void) {
         calls += 1
-        inner.pwaWalletSync(reqId: reqId, seq: seq, eoa: eoa, phrase: phrase, reply: reply)
+        inner.pwaWalletSync(reqId: reqId, phrase: phrase, reply: reply)
     }
 
-    func pwaWalletSyncCipher(reqId: Int, seq: Int, eoa: String, cipher: [String: Any], passcode: String?, reply: @escaping ([String: Any]) -> Void) {
+    func pwaWalletSyncCipher(reqId: Int, cipher: [String: Any], passcode: String, reply: @escaping ([String: Any]) -> Void) {
         calls += 1
-        inner.pwaWalletSyncCipher(reqId: reqId, seq: seq, eoa: eoa, cipher: cipher, passcode: passcode, reply: reply)
+        inner.pwaWalletSyncCipher(reqId: reqId, cipher: cipher, passcode: passcode, reply: reply)
     }
 
     func nativeMnemonicPreread(reqId: Int, seq: Int, reply: @escaping ([String: Any]) -> Void) {
@@ -90,137 +92,22 @@ private let pgpCases: [(id: String, plaintext: String, ciphertext: String)] = [
     ("JS-E2", "synthetic interop v2: line one\nline two, \u{4e2d}\u{6587}\u{4e00}\u{884c}", "-----BEGIN PGP MESSAGE-----\n\nwV4DJxGMD6ego0QSAQdAbGjTu459bAJxbvRE0pzawBsCB/Rd3DIF+gJJXHap\nsREwntvJZrs2gVPcnkOv/7+HFczEkfYDxBddLutImvuPI5tDEz1NLRlMPD3S\nsUJDvO6U0sBzAULARWskg1v4QY5KdUVbDmhzly/GuzblOxIuJzLoa/Byz+hT\nG20VxOYevnyCmwCKqwPvbVu18q86WLC5ycNSeqarFZnugL39wBF9Tb1OhcDf\nwmSM5sxz5mW20BPple/+sJYfugk8AdtMGY0wO8ngLET3psCZ/fyq+I1m21VO\nvMCGBAI40tfW6R7dbr+2Feue4qIa1sqfFLNS42mi4i5jQMxY04o9U3367sqD\nfakEx42iehcykYZ7D+lntNUNiQ0vOmFKvb9LJA7Om8UVb8ng9ZAygT4lDKBd\nQGiqlWtL5u+3SAGTieNSAZDfkXZ9fQP3FnNisIwXSn0yTzygWw16dzpHG4m9\nk6tktwff2Et3Y5twOCJPZVIajhpkRrvfpbg+61MJRu8PSeNMW+d2gkop93Xv\n8A==\n=Uzfn\n-----END PGP MESSAGE-----\n"),
 ]
 
-extension SdkStateSuite {
-@Suite(.serialized)
-struct PwaWalletSyncSdkWiringTests {
-    init() {
-        BeamioShellRecord.testDeviceOverride = AdmittedDevice()
-        BeamioShellRecord.setLegacyReportWriteFailed(false)
-        BeamioNativeAccountPointer.clear()
-        BeamioNativeKeySnapshot.invalidate()
-        // The product keyStore (BeamioPasscodeWalletStore), answered from memory in the test build (BEAMIO_TEST_HOOKS).
-        // The SDK owns the no-passcode set items (mnemonic.set.<eoa> and the cipher form), so pwaWalletSync writes through it and an
-        // account synced with its mnemonic has its key derived from the set.
-        BeamioNativeWallet.keyStore = BeamioPasscodeWalletStore.standard
-    }
+// The SDK wiring cases of this file are removed: they need BeamioShellRecord.testDeviceOverride, which the pinned SDK 0c41701 does not have.
 
-    // Steps 1 to 6: the trusted main frame reaches the real SDK engine; same account is idempotent; a different account
-    // is sealed, read back and written; the SDK signer reproduces the independent signatures for the active account.
-    @Test func trustedMainFrameDrivesTheRealEngineOverSyntheticAccounts() throws {
-        BeamioPwaWalletSync.restartForTests()
-        let counting = CountingEngine(PwaWalletSyncSdkEngine())
-        let gate = PwaWalletSyncGate(engine: counting)
-        let trusted = PwaWalletSyncTrust.isTrusted(isMainFrame: true, scheme: "cashtrees-local", host: "localhost")
-        #expect(trusted)
-        var transcript: [String] = []
-        func step(_ label: String, _ cmd: [String: Any]) -> [String: Any] {
-            let out = ack(run(gate, cmd, trusted: trusted))
-            transcript.append("\(label) -> \(canonical(out))")
-            return out
-        }
-
-        let a1 = step("1 sync A seq1", syncCmd(900_000_001, 1, eoaA, phraseA))
-        let a2 = step("2 sync A seq2 same account", syncCmd(900_000_002, 2, eoaA, phraseA))
-        let b3 = step("3 sync B seq3 different account", syncCmd(900_000_003, 3, eoaB, phraseB))
-        let p4 = step("4 preread seq4", prereadCmd(900_000_004, 4))
-        let s5 = step("5 sync A seq1 again", syncCmd(900_000_005, 1, eoaA, phraseA))
-        transcript.append("engine calls reaching the SDK: \(counting.calls)")
-
-        Attachment.record(transcript.joined(separator: "\n"), named: "sdk-bridge-transcript.txt")
-
-        #expect(a1["ok"] as? Bool == true)
-        #expect((a1["result"] as? [String: Any])?["sync"] as? String == "updated", "step 1: updated")
-        #expect((a2["result"] as? [String: Any])?["sync"] as? String == "idempotent", "step 2: idempotent")
-        #expect((b3["result"] as? [String: Any])?["sync"] as? String == "updated", "step 3: updated after seal and read-back")
-        #expect((p4["result"] as? [String: Any])?["code"] as? String == "ok", "step 4: ok (result.code)")
-        #expect((p4["result"] as? [String: Any])?["eoa"] as? String == eoaB, "step 4: the active account is B")
-        #expect(s5["error"] as? String == "stale_seq", "step 5: an older seq is stale")
-        #expect(counting.calls == 5, "every trusted command reached the SDK once")
-    }
-
-    @Test func nativeSignatureOfTheActiveAccountMatchesTheIndependentReference() throws {
-        // The SDK signs with the native key of the record account only (gate G2: session ready and the account pointer = eoa).
-        // Make B the record account through the real engine (seq ledger restarted), then put the session in G2 for B.
-        BeamioPwaWalletSync.restartForTests()
-        let synced = BeamioPwaWalletSyncEngine.pwaWalletSync(reqId: 900_000_101, seq: 1, eoa: eoaB, phrase: phraseB)
-        let sync = (synced["result"] as? [String: Any])?["sync"] as? String
-        #expect(sync == "updated" || sync == "idempotent", "B is the record account")
-        BeamioConetChatModule.setNativeGateForTests(account: eoaB, sessionReady: true)
-        defer { BeamioConetChatModule.setNativeGateForTests(account: nil, sessionReady: false) }
-        #expect(BeamioConetChatModule.nativeGate() == .g2, "the session is G2 for B")
-        var lines: [String] = []
-        for (message, want) in referenceB {
-            switch BeamioNativeWallet.signEip191(eoa: eoaB, message: message) {
-            case .success(let got):
-                #expect(got.lowercased() == want.lowercased(), "EIP-191 signature of a \(message.utf8.count)-byte message")
-                lines.append("bytes=\(message.utf8.count) sdk=\(got) ref=\(want) match=\(got.lowercased() == want.lowercased())")
-            case .failure(let error):
-                Issue.record("BeamioNativeWallet.signEip191 failed: \(error)")
-            }
-        }
-        Attachment.record(lines.joined(separator: "\n"), named: "native-sign-vs-ethers.txt")
-    }
-
-    @Test func pgpDecryptOpensTheOpenpgpJsPayloadsForTheStoredAccount() {
-        // The X-19 framework must be linked for a real decrypt; the result says so explicitly.
-        Attachment.record("BeamioPGPNative.linked = \(BeamioPGPNative.linked)", named: "pgp-linked-decrypt.txt")
-        BeamioChatPgpKeychain.memory = BeamioChatPgpKeychain.MemoryRecords()
-        defer { BeamioChatPgpKeychain.memory = nil }
-        let account = "0x1111111111111111111111111111111111111111"
-        let stored = BeamioChatPgpKeychain.Secrets(
-            privateKeyArmor: pgpPrivateArmored, publicKeyArmor: pgpPublicArmored, pgpKeyId: "", routePublicKeyArmor: "",
-            entryDomains: [], siNodes: [], mailboxIp: "", eoa: account)
-        #expect(BeamioChatPgpKeychain.save(stored), "the synthetic PGP secrets are stored in the memory records")
-        var lines: [String] = []
-        for c in pgpCases {
-            let result = BeamioNativeWallet.pgpDecrypt(eoa: account, message: Data(c.ciphertext.utf8))
-            lines.append("\(c.id) -> \(String(describing: result))")
-            #expect(result == .success(Data(c.plaintext.utf8)), "\(c.id) decrypts to its plaintext")
-        }
-        #expect(BeamioNativeWallet.pgpDecrypt(eoa: "0x2222222222222222222222222222222222222222",
-                                              message: Data(pgpCases[0].ciphertext.utf8)) == .failure(.rejected("no_pgp_key")),
-                "another account is refused without decrypting")
-        Attachment.record(lines.joined(separator: "\n"), named: "pgp-decrypt-results.txt")
-    }
-
-    @Test func nativePgpLinkStateIsRecorded() {
-        // Answers whether the X-19 OpenPGP framework is linked into this test build (BeamioPGPNative.linked).
-        let linked = BeamioPGPNative.linked
-        Attachment.record("BeamioPGPNative.linked = \(linked)", named: "pgp-linked.txt")
-        #expect(linked == true, "X-19 is linked when the SDK is built with the default X-19 link setting")
-    }
-
-    @Test func untrustedAndSubFrameCommandsNeverReachTheSdk() {
-        let counting = CountingEngine(PwaWalletSyncSdkEngine())
-        let gate = PwaWalletSyncGate(engine: counting)
-        let subFrame = PwaWalletSyncTrust.isTrusted(isMainFrame: false, scheme: "cashtrees-local", host: "localhost")
-        let remote = PwaWalletSyncTrust.isTrusted(isMainFrame: true, scheme: "https", host: "beamio.ca")
-        #expect(!subFrame && !remote)
-        for trusted in [subFrame, remote] {
-            #expect(ack(run(gate, syncCmd(900_000_011, 9, eoaA, phraseA), trusted: trusted))["error"] as? String == "untrusted_source")
-            #expect(ack(run(gate, prereadCmd(900_000_012, 9), trusted: trusted))["error"] as? String == "untrusted_source")
-        }
-        #expect(counting.calls == 0, "the SDK is not called for a sub-frame or a non-trusted origin")
-    }
-
-    @Test func trustedPrereadReachesTheSdkAndReturnsItsAnswerVerbatim() {
-        let counting = CountingEngine(PwaWalletSyncSdkEngine())
-        let gate = PwaWalletSyncGate(engine: counting)
-        let direct = BeamioPwaWalletSyncEngine.nativeMnemonicPreread(reqId: 900_000_021, seq: 21)
-        let viaGate = ack(run(gate, prereadCmd(900_000_021, 21), trusted: true))
-        #expect(counting.calls == 1)
-        #expect(canonical(viaGate) == canonical(direct), "the gate passes the SDK answer unchanged")
-    }
-
-    @Test func gateAnswersAreWrappedExactlyOnce() {
-        let out = run(PwaWalletSyncGate(engine: PwaWalletSyncSdkEngine()), prereadCmd(900_000_031, 31), trusted: true)
-        #expect(out["action"] as? String == "chatModuleEvent")
-        #expect((out["event"] as? [String: Any])?["action"] == nil, "no second wrapper")
-    }
-}
-}
 
 private struct SigFailure: Error, CustomStringConvertible {
     let text: String
     var description: String { text }
+}
+
+struct PwaWalletSyncSdkWiringTests {
+    @Test func sdkEntryDerivesTheAccountAndPrereadStillReceivesSeq() {
+        let engine = ProductSourceReader.read("PwaWalletSyncSdkEngine.swift")
+        let gate = ProductSourceReader.read("PwaWalletSyncBridge.swift")
+        #expect(engine.contains("BeamioPwaWalletSyncEngine.pwaWalletSync(reqId: reqId, phrase: phrase)"))
+        #expect(engine.contains("BeamioPwaWalletSyncEngine.pwaWalletSync(reqId: reqId, cipher: cipher, passcode: passcode)"))
+        #expect(engine.contains("BeamioPwaWalletSyncEngine.nativeMnemonicPreread(reqId: reqId, seq: seq)"))
+        #expect(!gate.contains("command[\"eoa\"]"))
+        #expect(gate.contains("command[\"seq\"]"))
+    }
 }

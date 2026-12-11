@@ -42,7 +42,8 @@ enum BeamioNativeVoiceSignaling {
 	private static var calleeAudioReady: Set<String> = []
 	/// Bound calls whose accept waits for the unlock (locked answer): callId -> sessionId.
 	private static var awaitingUnlockAccepts: [String: String] = [:]
-	private static var activeCall: ActiveCall?
+	/// Internal (not private) so the dialer-side linkage test can seed and read the caller's state.
+	static var activeCall: ActiveCall?
 	/// Busy rejects: sent at once when the second call's offer is resolved (its
 	/// decrypt already loaded `BeamioOpenPgpHost`, which the dialer cancel also
 	/// uses during a live call). Only an unresolved offer waits, because
@@ -91,32 +92,6 @@ enum BeamioNativeVoiceSignaling {
 		guard let stamped else { return nil }
 		return max(0, now.timeIntervalSince1970 - stamped)
 	}
-
-	/// Documents/voice-qa.log (pull with `devicectl device copy from`). A killed app
-	/// woken by a call push has no console to read, so the cancel path leaves a
-	/// short trail here too. QA and Debug builds only (like `BeamioQALog`):
-	/// Release writes no file, just the system log line.
-	static func qaTrail(_ line: String) {
-		NSLog("[BeamioVoiceQA] %@", line)
-		#if DEBUG || BEAMIO_QA
-		writeQaTrailFile(line)
-		#endif
-	}
-
-	#if DEBUG || BEAMIO_QA
-	private static func writeQaTrailFile(_ line: String) {
-		guard let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
-		let url = dir.appendingPathComponent("voice-qa.log")
-		let data = Data("\(ISO8601DateFormatter().string(from: Date())) \(line)\n".utf8)
-		if let handle = try? FileHandle(forWritingTo: url) {
-			defer { try? handle.close() }
-			_ = try? handle.seekToEnd()
-			try? handle.write(contentsOf: data)
-		} else {
-			try? data.write(to: url, options: .atomic)
-		}
-	}
-	#endif
 
 	private static func markRemoteEnded(callId: String, sessionId: String) {
 		markStrictEnded(callId: callId, sessionId: sessionId)
@@ -261,8 +236,9 @@ enum BeamioNativeVoiceSignaling {
 		guard payload["action"] as? String == "chatModuleEvent",
 		      let event = payload["event"] as? [String: Any]
 		else { return }
-		if let type = event["type"] as? String, type == "event:status" {
-			qaTrail("chat status \((event["payload"] as? [String: Any])?["status"] as? String ?? "?")")
+		if event["type"] as? String == "event:status",
+		   (event["payload"] as? [String: Any])?["status"] as? String == "destroyed" {
+			BeamioLockEndsRinging.handleDestroyed(currentEoa: BeamioNativeAccountPointer.get())
 		}
 		guard event["type"] as? String == "event:message",
 		      let body = event["payload"] as? [String: Any],
@@ -270,34 +246,46 @@ enum BeamioNativeVoiceSignaling {
 		      let from = (body["from"] as? String)?.lowercased(),
 		      from.hasPrefix("0x"), from.count == 42
 		else { return }
-		qaTrail("chat message from=…\(from.suffix(6)) len=\(line.count)")
+		if line.contains("voice_call_offer_v1") {
+			VoiceV4HostCall.observe(line: line, from: from)
+		}
 
 		// v68 §75 / v69 §76: a voice_ chat line drives no call action until its outer envelope is verified
 		// (outer EIP-191 signer == envelope.from == line sender == inner from). Unverified: dropped silently.
 		if line.contains("voice_") {
 			VoiceLineVerifier.verify(line: line, lineFrom: from) { verified in
 				guard verified else {
-					qaTrail("voice line dropped: not verified")
 					return
 				}
 				// Strict ended record (only adds drops): a call ended under this exact {callId, sessionId} stays ended.
 				if let id = VoiceLineVerifier.innerIdentity(line),
 				   wasStrictEnded(callId: id.callId, sessionId: id.sessionId) {
-					qaTrail("voice line dropped: call already ended (strict key)")
 					return
 				}
 				handleVerifiedChatLine(line: line, from: from)
 			}
 			return
 		}
-		handleVerifiedChatLine(line: line, from: from)
+		// No voice signal in the raw line, so nothing here may suppress or drive a call. Only the offer path runs,
+		// and it verifies the envelope and the inner offer itself before any decision is made.
+		handleOfferLine(line: line, from: from)
 	}
 
-	/// The chat-line handling for a line whose voice signals (if any) are verified.
+	/// The chat-line handling for a line whose outer envelope is verified (a line carrying a voice_ signal).
 	static func handleVerifiedChatLine(line: String, from: String) {
 		// Call control (caller cancel / hang-up) is recognised by the chat module
 		// (v72: the SDK peer-control hook is not attached; the chat path above is the only driver.)
-		if endSignal(in: line) != nil { return }
+		if let end = endSignal(in: line) {
+			// Post-connect exception (《通话协议》§5A): on an active call a verified voice_end_v1 ends it only when all four conditions hold.
+			if end.type == "voice_end_v1",
+			   VoiceV4HostCall.shared.peerEndedAfterConnect(callId: end.callId, sessionId: end.sessionId,
+															from: from, inner: end.inner) {
+				return
+			}
+			// A verified pre-answer cancel ends a ringing system call; any other end signal is ignored there.
+			VoiceV4HostCall.shared.peerCancelled(callId: end.callId, sessionId: end.sessionId, from: from)
+			return
+		}
 
 		// v3 dialer: the callee's device is ringing (wake receipt).
 		if line.contains("voice_call_ringing_v1"),
@@ -327,10 +315,15 @@ enum BeamioNativeVoiceSignaling {
 		}
 
 		// Offer path: verify + BeamioTag, then replace opaque CallKit "Beamio".
+		handleOfferLine(line: line, from: from)
+	}
+
+	/// The offer path. `resolveFromInboundChatLine` verifies the envelope and the inner offer before any decision is made,
+	/// and the ring-window check reads only the verified offer.
+	private static func handleOfferLine(line: String, from: String) {
 		guard line.contains("voice_call_offer_v1") || line.contains("callerSignature") else {
 			return
 		}
-		let ringOver = offerRingWindowOver(line: line)
 		BeamioVoiceOfferIdentity.resolveFromInboundChatLine(line: line, from: from) { resolved in
 			guard let resolved else { return }
 			rememberOffer(resolved)
@@ -340,9 +333,6 @@ enum BeamioNativeVoiceSignaling {
 			}
 			let tag = resolved.beamioTag
 			let short = resolved.shortAddress
-			qaTrail(
-				"chat offer → tag=\(tag.isEmpty ? "-" : tag) callId=\(resolved.callId.prefix(8)) push=\(pushAlias.prefix(8))"
-			)
 			DispatchQueue.main.async {
 				let callKit = BeamioVoipIncomingBootstrap.shared.callKit
 				let liveSame = callKit.hasLiveIncoming(
@@ -355,26 +345,24 @@ enum BeamioNativeVoiceSignaling {
 				// The caller already ended this call (its end can be replayed before
 				// the offer from a cold listen's backlog): never ring it again.
 				if wasRemoteEnded(callId: resolved.callId, sessionId: resolved.sessionId) {
-					qaTrail("chat offer for an ended call; not reported callId=\(resolved.callId.prefix(8))")
 					return
 				}
 				// A replayed offer whose ring window has passed is over even if its
 				// end never reached this device (lost while a push woke the app).
-				if ringOver, !liveSame {
-					qaTrail("chat offer past its ring window; not reported callId=\(resolved.callId.prefix(8))")
+				if resolved.ringWindowOver, !liveSame {
 					return
 				}
 				sendRingingIfNeeded(resolved)
 				if pushAlias.isEmpty, !liveSame {
+					// Proto 4 soft CallKit is owned by VoiceV4HostCall.retainIncoming (A1-1: relay fail →
+					// declined, no ring). Do not soft-report here or a second path bypasses that gate.
+					if resolved.proto == 4 { return }
 					// v116 §135 (transitional): the name is the verified from's short address. The self-reported tag never
 					// names the caller here (no tag is shown as identity; the claimed tag is not a display name).
 					let display: String = {
 						let verifiedShort = BeamioIncomingAddressFormat.short(resolved.callerEoa)
 						return verifiedShort.isEmpty ? "Beamio call" : verifiedShort
 					}()
-					qaTrail(
-						"chat offer empty-push → soft CallKit report callId=\(resolved.callId.prefix(8))"
-					)
 					NSLog(
 						"[BeamioNativeVoice] empty-push chat offer → soft CallKit report callId=%@",
 						resolved.callId
@@ -408,8 +396,11 @@ enum BeamioNativeVoiceSignaling {
 		}
 	}
 
-	private static func endSignal(in line: String) -> (type: String, callId: String, sessionId: String)? {
-		func walk(_ value: Any, depth: Int) -> (String, String, String)? {
+	/// The call-end signal (caller cancel or timeout) carried by a verified chat line. Only the signed `text` of the
+	/// envelope is read: the envelope's other fields are outside the signature and never decide anything.
+	static func endSignal(in line: String) -> (type: String, callId: String, sessionId: String, inner: [String: Any])? {
+		guard let signedText = VoiceLineVerifier.envelope(line)?.text else { return nil }
+		func walk(_ value: Any, depth: Int) -> (String, String, String, [String: Any])? {
 			guard depth < 8 else { return nil }
 			if let text = value as? String {
 				let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -435,22 +426,19 @@ enum BeamioNativeVoiceSignaling {
 				let callId = (obj["callId"] as? String) ?? ""
 				let sessionId = (obj["sessionId"] as? String) ?? ""
 				if callId.isEmpty && sessionId.isEmpty { return nil }
-				return (type, callId, sessionId)
+				return (type, callId, sessionId, obj)
 			}
 			if let inner = obj["text"] as? String, let hit = walk(inner, depth: depth + 1) {
 				return hit
 			}
-			for (_, v) in obj {
-				if let hit = walk(v, depth: depth + 1) { return hit }
-			}
 			return nil
 		}
-		guard let hit = walk(line, depth: 0) else { return nil }
-		return (type: hit.0, callId: hit.1, sessionId: hit.2)
+		guard let hit = walk(signedText, depth: 0) else { return nil }
+		return (type: hit.0, callId: hit.1, sessionId: hit.2, inner: hit.3)
 	}
 
 	/// Whether a call is still live on this device (not ended by the remote side or locally). A late-arriving offer may only be
-	/// applied to a live call. Test hook: `liveOverrideForTests` (BEAMIO_TEST_HOOKS builds only; not in release).
+	/// applied to a live call.
 	/// How long a call stays live after CallKit first reported it. An offer that arrives later than this is for an ended call.
 	static let lateOfferCallTTLSeconds: TimeInterval = 600
 
@@ -460,9 +448,6 @@ enum BeamioNativeVoiceSignaling {
 	/// 3. a call older than `lateOfferCallTTLSeconds` since its first CallKit report is ended, so an expired marker cannot revive it;
 	/// 4. a call CallKit never reported is live (an offer may arrive before CallKit reports the call).
 	static func isCallStillLive(callId: String, sessionId: String) -> Bool {
-#if BEAMIO_TEST_HOOKS
-		if let override = liveOverrideForTests { return override(callId, sessionId) }
-#endif
 		if wasRemoteEnded(callId: callId, sessionId: sessionId) || wasLocallyEnded(callId: callId, sessionId: sessionId) {
 			return false
 		}
@@ -480,30 +465,10 @@ enum BeamioNativeVoiceSignaling {
 		return callKitReportedAtMap[callId]
 	}
 
-	/// Whether CallKit holds the call now. The test hook answers instead of the bootstrap.
+	/// Whether CallKit holds the call now.
 	private static func callKitHasCall(callId: String) -> Bool {
-#if BEAMIO_TEST_HOOKS
-		if let present = callKitPresentForTests { return present(callId) }
-#endif
 		return BeamioVoipIncomingBootstrap.shared.callKit.callKitHasCall(callId: callId)
 	}
-
-#if BEAMIO_TEST_HOOKS
-	/// Test-only: answers whether CallKit holds the call (the bootstrap is not touched by tests). nil restores the real check.
-	static var callKitPresentForTests: ((String) -> Bool)?
-
-	/// Test-only: sets the first CallKit report time of a call, to exercise the TTL rule.
-	static func setCallKitReportedAtForTests(callId: String, at: Date?) {
-		lock.lock()
-		defer { lock.unlock() }
-		callKitReportedAtMap[callId] = at
-	}
-#endif
-
-#if BEAMIO_TEST_HOOKS
-	/// Test-only: answers `isCallStillLive` instead of the ended-call records. nil restores the real check.
-	static var liveOverrideForTests: ((String, String) -> Bool)?
-#endif
 
 	/// The decision for an offer that arrives late (after the caller gave up or after the call ended): it is applied (cached,
 	/// rung, shown) only when it is answerable and its call is still live. Pure given `isCallStillLive`.
@@ -558,7 +523,6 @@ enum BeamioNativeVoiceSignaling {
 			: nil
 		lock.unlock()
 		if let waitingBusy {
-			BeamioQALog.write("busy reject offer resolved; sending callId=\(resolved.callId.prefix(8))")
 			DispatchQueue.global(qos: .userInitiated).async {
 				sendDeclineUplink(offer: resolved, rejectReason: waitingBusy.reason)
 			}
@@ -697,7 +661,7 @@ enum BeamioNativeVoiceSignaling {
 	private static var dialerCancelSpentCallId = ""
 
 	/// Same lifetime the page puts on a voice signal (`VOICE_CALL_MAX_DURATION_MS`).
-	private static let voiceSignalLifetimeMs = 15 * 60 * 1000
+	static let voiceSignalLifetimeMs = 15 * 60 * 1000
 
 	/// The signed `timestamp` is the callee's record end time, and signing plus
 	/// encrypting at End takes 0.1–2 s. So the held copy is rebuilt while the call
@@ -722,7 +686,6 @@ enum BeamioNativeVoiceSignaling {
 		      keys.userPublicKeyArmored.contains("BEGIN PGP PUBLIC KEY"),
 		      keys.routePublicKeyArmored.contains("BEGIN PGP PUBLIC KEY")
 		else {
-			BeamioQALog.write("dialer cancel not prepared: callee key")
 			return nil
 		}
 		guard let mailbox = BeamioAddressPgp.mailboxIp(
@@ -730,7 +693,6 @@ enum BeamioNativeVoiceSignaling {
 			nodes: BeamioChatPgpKeychain.loadSiNodes()
 		), let mailboxIp = BeamioSiCipherPost.normalizeIp(mailbox) else {
 			// Without the callee mailbox an entry could be mailbox B: the page sends instead.
-			BeamioQALog.write("dialer cancel not prepared: callee mailbox")
 			return nil
 		}
 		// Same exclusions as the page send: callee mailbox and our own mailbox.
@@ -750,27 +712,59 @@ enum BeamioNativeVoiceSignaling {
 		)
 	}
 
+	/// When this side loses its relay handle, one plaintext voice_end_v1 goes to the
+	/// peer's main mailbox, built as the pre-connect cancel is (signed, encrypted to the peer's user key, wrapped to its
+	/// mailbox) with NoPush, as the other call-end signals are. Best effort: nothing waits for it.
+	static func sendHandleLostEnd(callId: String, sessionId: String, localEoa: String, peerEoa: String,
+								   createdAtMs: Int, expiresAtMs: Int) {
+		DispatchQueue.global(qos: .userInitiated).async {
+			let timeoutAtMs = Int(Date().timeIntervalSince1970 * 1000) + 60_000
+			guard let target = makeDialerCancelTarget(callId: callId, sessionId: sessionId,
+													  localEoa: localEoa, peerEoa: peerEoa,
+													  timeoutAtMs: timeoutAtMs) else { return }
+			sealDialerSignal(target, stampMs: createdAtMs, expiresAtMs: expiresAtMs,
+							 requireRinging: false, noPush: true) { armor in
+				guard let armor else { return }
+				DispatchQueue.global(qos: .userInitiated).async {
+					_ = BeamioSiCipherPost.post(armor: armor, nodes: BeamioChatPgpKeychain.loadSiNodes(),
+												excludeIps: target.excludeIps, maxAttempts: 4, timeout: 6,
+												hedgeAfter: 0.6)
+				}
+			}
+		}
+	}
+
+	/// Inner signal of the handle-loss voice_end_v1: the nine control keys of the pre-connect cancel (protocol 5A), as the page builds it.
+	static func handleLostEndSignal(callId: String, sessionId: String, from: String, to: String,
+									stampMs: Int, expiresAtMs: Int) -> [String: Any] {
+		[
+			"type": "voice_end_v1",
+			"proto": 4,
+			"callId": callId,
+			"sessionId": sessionId,
+			"from": from.lowercased(),
+			"to": to.lowercased(),
+			"createdAt": stampMs,
+			"expiresAt": expiresAtMs,
+			"timestamp": stampMs,
+		]
+	}
+
 	/// One Chat message to the callee: the signal signed with the SDK wallet key,
 	/// encrypted to the callee's user key and wrapped to its mailbox. `nil` on any
 	/// failure or once the call stopped ringing.
 	private static func sealDialerSignal(
 		_ target: DialerCancelTarget,
-		type: String,
 		stampMs: Int,
+		expiresAtMs: Int,
 		/// False only for the cancel after a relaunch (no live call in memory).
 		requireRinging: Bool = true,
+		noPush: Bool = false,
 		completion: @escaping (String?) -> Void
 	) {
-		let signal: [String: Any] = [
-			"type": type,
-			"callId": target.callId,
-			"sessionId": target.sessionId,
-			"from": target.localEoa,
-			"to": target.peerEoa,
-			"createdAt": stampMs,
-			"expiresAt": stampMs + voiceSignalLifetimeMs,
-			"timestamp": stampMs,
-		]
+		let signal = handleLostEndSignal(callId: target.callId, sessionId: target.sessionId,
+										 from: target.localEoa, to: target.peerEoa,
+										 stampMs: stampMs, expiresAtMs: expiresAtMs)
 		guard let signalData = try? JSONSerialization.data(withJSONObject: signal),
 		      let text = String(data: signalData, encoding: .utf8)
 		else { return completion(nil) }
@@ -795,7 +789,7 @@ enum BeamioNativeVoiceSignaling {
 				BeamioOpenPgpHost.shared.wrapArmorToMailboxWork(
 					innerArmor: userArmor,
 					mailboxRoutePublicArmor: target.routeKeyArmor,
-					noPush: false
+					noPush: noPush
 				) { wrapped in
 					guard case .success(let armor) = wrapped, armor.contains("BEGIN PGP MESSAGE") else {
 						return completion(nil)
@@ -819,7 +813,6 @@ enum BeamioNativeVoiceSignaling {
 		dialerCancelSpentCallId = callId
 		lock.unlock()
 		clearPendingDial(callId: callId)
-		BeamioQALog.write("dialer ring window ended callId=\(callId.prefix(8)) prepared=\(timeout != nil ? "yes" : "no")")
 		if let timeout {
 			var bgTask = UIBackgroundTaskIdentifier.invalid
 			bgTask = UIApplication.shared.beginBackgroundTask(withName: "beamio.voice.dialer-timeout") {
@@ -829,7 +822,6 @@ enum BeamioNativeVoiceSignaling {
 				}
 			}
 			DispatchQueue.global(qos: .userInitiated).async {
-				let started = Date()
 				var result = BeamioSiCipherPost.post(
 					armor: timeout.armor,
 					nodes: BeamioChatPgpKeychain.loadSiNodes(),
@@ -845,9 +837,6 @@ enum BeamioNativeVoiceSignaling {
 						excludeIps: timeout.excludeIps
 					)
 				}
-				BeamioQALog.write(
-					"dialer timeout posted callId=\(callId.prefix(8)) ok=\(result.ok ? "yes" : "no") ms=\(Int(Date().timeIntervalSince(started) * 1000))"
-				)
 				DispatchQueue.main.async {
 					if bgTask != .invalid {
 						UIApplication.shared.endBackgroundTask(bgTask)
@@ -889,7 +878,6 @@ enum BeamioNativeVoiceSignaling {
 		BeamioEntryPool.shared.warmNow()
 		BeamioVoiceRoutePgp.shared.ensureAlive(reason: "dial start")
 		func failed(_ reason: String) -> Bool {
-			BeamioQALog.write("dialer attach failed callId=\(trimmedCall.prefix(8)) reason=\(reason) appState=\(appStateLabel())")
 			return false
 		}
 		guard !trimmedSession.isEmpty else { return failed("no-session") }
@@ -934,7 +922,6 @@ enum BeamioNativeVoiceSignaling {
 		if rangEarly { peerRinging.insert(offer.callId) }
 		lock.unlock()
 		if rangEarly {
-			qaTrail("ringing receipt received (before attach) callId=\(offer.callId.prefix(8))")
 			// After this main-queue block, which also runs beginOutgoing (it resets the screen).
 			DispatchQueue.main.async {
 				BeamioInCallScreenModel.shared.notePeerWake(callId: offer.callId, .ringing)
@@ -949,7 +936,7 @@ enum BeamioNativeVoiceSignaling {
 		// Off the main queue: a busy main thread (UI work) must not push the
 		// timeout past the callee's own 60 s backup. The UI part hops to main itself.
 		// A strict timer: `asyncAfter` let GCD coalesce this ~60 s wait by about 1 s
-		// (RC3: +0.94 / +1.1 s), which ate the margin before the callee's backup.
+		// (measured at +0.94 / +1.1 s), which ate the margin before the callee's backup.
 		let ringTimer = DispatchSource.makeTimerSource(flags: .strict, queue: .global(qos: .userInitiated))
 		ringTimer.schedule(deadline: .now() + Double(max(0, timeoutAtMs - attachedAt)) / 1000, leeway: .milliseconds(20))
 		ringTimer.setEventHandler {
@@ -963,37 +950,10 @@ enum BeamioNativeVoiceSignaling {
 			dialerPeerUnreachable(callId: dialCallId)
 		}
 		savePendingDial(callId: dialCallId, sessionId: trimmedSession, peerEoa: peer, timeoutAtMs: timeoutAtMs)
-		observeAppStateForDialsOnce()
-		BeamioQALog.write(
-			"dialer attach ok callId=\(dialCallId.prefix(8)) ringLeftMs=\(max(0, timeoutAtMs - attachedAt)) appState=\(appStateLabel())"
-		)
 		return true
 	}
 
 	// MARK: - Dial start failure, lifecycle trail, recovery after a kill
-
-	/// Last app state seen on the main thread (read off-main without blocking).
-	private static var cachedAppState = "unknown"
-
-	/// active / inactive / background, for QA lines. Off the main thread it
-	/// returns the last state seen there (never waits on a busy main thread).
-	static func appStateLabel() -> String {
-		guard Thread.isMainThread else {
-			lock.lock(); defer { lock.unlock() }
-			return cachedAppState
-		}
-		let label: String
-		switch UIApplication.shared.applicationState {
-		case .active: label = "active"
-		case .inactive: label = "inactive"
-		case .background: label = "background"
-		@unknown default: label = "unknown"
-		}
-		lock.lock()
-		cachedAppState = label
-		lock.unlock()
-		return label
-	}
 
 	/// CallKit refused our outgoing call (`CXStartCallAction` failed). The offer is
 	/// already out, so the callee must hear the cancel now: post the ready native
@@ -1006,7 +966,6 @@ enum BeamioNativeVoiceSignaling {
 		let sessionId = activeCall?.listenSessionId ?? ""
 		lock.unlock()
 		guard ringing else {
-			BeamioQALog.write("dialer start failed callId=\(callId.prefix(8)) reason=\(reason) (no ringing dial)")
 			return
 		}
 		lock.lock()
@@ -1018,46 +977,10 @@ enum BeamioNativeVoiceSignaling {
 		dialerCancelSpentCallId = callId
 		lock.unlock()
 		clearPendingDial(callId: callId)
-		BeamioQALog.write(
-			"dialer start failed callId=\(callId.prefix(8)) reason=\(reason) cancel=none appState=\(appStateLabel())"
-		)
 		BeamioNativeVoiceChannel.shared.stop()
 		BeamioCallTonePlayer.shared.stopRingback(reason: "dial-failed")
 		BeamioVoipIncomingBootstrap.shared.emitToWeb("callDialerFailed", callId: callId, sessionId: sessionId)
 		BeamioInCallScreenModel.shared.end(callId: callId)
-	}
-
-	private static var appStateObserversInstalled = false
-
-	/// QA trail: app state changes while our dial rings (a lock or a kill in the
-	/// middle of a dial shows up as the last line before silence).
-	private static func observeAppStateForDialsOnce() {
-		DispatchQueue.main.async {
-			guard !appStateObserversInstalled else { return }
-			appStateObserversInstalled = true
-			let events: [(Notification.Name, String)] = [
-				(UIApplication.willResignActiveNotification, "will-resign-active"),
-				(UIApplication.didEnterBackgroundNotification, "did-enter-background"),
-				(UIApplication.willEnterForegroundNotification, "will-enter-foreground"),
-				(UIApplication.didBecomeActiveNotification, "did-become-active"),
-				(UIApplication.protectedDataWillBecomeUnavailableNotification, "device-locking"),
-				(UIApplication.protectedDataDidBecomeAvailableNotification, "device-unlocked"),
-			]
-			for (name, label) in events {
-				NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
-					_ = appStateLabel()
-					lock.lock()
-					let ringing = activeCall.flatMap { $0.role == .dialer && !$0.mediaEnabled ? $0.offer.callId : nil }
-					let cancelReady = dialerCancel != nil
-					let timeoutReady = dialerTimeout != nil
-					lock.unlock()
-					guard let ringing else { return }
-					BeamioQALog.write(
-						"dialer app \(label) callId=\(ringing.prefix(8)) cancelReady=\(cancelReady ? "yes" : "no") timeoutReady=\(timeoutReady ? "yes" : "no")"
-					)
-				}
-			}
-		}
 	}
 
 	/// Our dial while it rings, kept on disk: if the app is killed mid-ring
@@ -1097,12 +1020,9 @@ enum BeamioNativeVoiceSignaling {
 		let nowMs = Int(Date().timeIntervalSince1970 * 1000)
 		guard !callId.isEmpty, !sessionId.isEmpty, peer.hasPrefix("0x"), peer.count == 42 else { return }
 		guard nowMs < timeoutAtMs - 1_000 else {
-			BeamioQALog.write("dialer relaunch: dial callId=\(callId.prefix(8)) died while ringing; window over, callee ends it")
 			return
 		}
-		BeamioQALog.write("dialer relaunch: dial callId=\(callId.prefix(8)) died while ringing; cancel (windowLeftMs=\(timeoutAtMs - nowMs))")
 		// v64 §71: no relaunch cancel uplink. The callee expires the ring by expiresAt.
-		BeamioQALog.write("dialer relaunch: no cancel uplink callId=\(callId.prefix(8))")
 	}
 
 	// MARK: - Wake receipt (`voice_call_ringing_v1`)
@@ -1120,6 +1040,8 @@ enum BeamioNativeVoiceSignaling {
 	/// dial or a call that already ended.
 	static func sendRingingIfNeeded(_ offer: BeamioVoiceOfferIdentity.Resolved) {
 		guard offer.answerable, !offer.callId.isEmpty else { return }
+		// Silent busy: another call holds the device, so this offer does not ring (same busy rule as the SDK query).
+		guard !BeamioBusyLedger.shared.ringingSilenced(callId: offer.callId, sessionId: offer.sessionId) else { return }
 		if wasRemoteEnded(callId: offer.callId, sessionId: offer.sessionId)
 			|| wasLocallyEnded(callId: offer.callId, sessionId: offer.sessionId)
 		{
@@ -1160,7 +1082,6 @@ enum BeamioNativeVoiceSignaling {
 				)
 				attempt += 1
 			}
-			qaTrail("ringing receipt callId=\(offer.callId.prefix(8)) ok=\(ok ? "yes" : "no")")
 			if !ok {
 				lock.lock()
 				ringingSent.removeValue(forKey: offer.callId)
@@ -1179,7 +1100,6 @@ enum BeamioNativeVoiceSignaling {
 			let rang = peerRinging.contains(callId)
 			lock.unlock()
 			guard stillRinging, !rang else { return }
-			qaTrail("no ringing receipt in 8 s callId=\(callId.prefix(8))")
 			BeamioInCallScreenModel.shared.notePeerWake(callId: callId, .restricted)
 		}
 	}
@@ -1215,7 +1135,6 @@ enum BeamioNativeVoiceSignaling {
 		dialerCancelSpentCallId = callId
 		lock.unlock()
 		clearPendingDial(callId: callId)
-		qaTrail("dialer unreachable (no ringing receipt in \(Int(peerUnreachableMs / 1000)) s) callId=\(callId.prefix(8)) cancel=none")
 		NSLog("[BeamioNativeVoice] dialer callUnreachable callId=%@", callId)
 		BeamioNativeVoiceChannel.shared.stop()
 		BeamioVoipIncomingBootstrap.shared.emitToWeb("callUnreachable", callId: callId, sessionId: sessionId)
@@ -1240,7 +1159,6 @@ enum BeamioNativeVoiceSignaling {
 		}
 		lock.unlock()
 		guard match else { return }
-		qaTrail("ringing receipt received callId=\(callId.prefix(8))")
 		DispatchQueue.main.async {
 			BeamioInCallScreenModel.shared.notePeerWake(callId: callId, .ringing)
 		}
@@ -1274,8 +1192,6 @@ enum BeamioNativeVoiceSignaling {
 		inFlightAccept.insert("v3:\(callId)")
 		lock.unlock()
 		clearPendingDial(callId: callId)
-		BeamioCallTiming.mark("accept-rx")
-		qaTrail("v3 accept rx callId=\(callId.prefix(8))")
 		DispatchQueue.global(qos: .userInitiated).async {
 			defer {
 				lock.lock()
@@ -1285,7 +1201,6 @@ enum BeamioNativeVoiceSignaling {
 			guard let ch = accept["ch"] as? [String: Any],
 			      var call = BeamioVoiceV3.callFromAccept(callId: callId, ch: ch)
 			else {
-				qaTrail("v3 accept unusable callId=\(callId.prefix(8))")
 				return
 			}
 			var exclude: Set<String> = []
@@ -1295,7 +1210,6 @@ enum BeamioNativeVoiceSignaling {
 			guard let voiceRelay = BeamioVoiceV3.RelayNodes.pick(excludeIps: exclude, excludeArmors: avoid),
 			      let videoRelay = BeamioVoiceV3.RelayNodes.pick(excludeIps: exclude, excludeArmors: avoid)
 			else {
-				qaTrail("v3 accept: no relay nodes cached")
 				return
 			}
 			call.ownVoice.relay = voiceRelay
@@ -1363,7 +1277,6 @@ enum BeamioNativeVoiceSignaling {
 		dialerTimeout = nil
 		lock.unlock()
 		clearPendingDial(callId: callId)
-		qaTrail("dialer busy callId=\(callId.prefix(8))")
 		NSLog("[BeamioNativeVoice] dialer callBusy callId=%@", callId)
 		BeamioNativeVoiceChannel.shared.stop()
 		DispatchQueue.main.async {
@@ -1383,9 +1296,9 @@ enum BeamioNativeVoiceSignaling {
 	/// rule: its `expiresAt` has passed, or it was created (`createdAt`, else
 	/// `timestamp`) more than the ring window plus 15 s ago. Seconds or ms.
 	/// Missing fields → false.
-	/// Whether an inbound offer line is past its ring window (signed expiry or the window since createdAt). Uses the offer clock.
-	static func offerRingWindowOver(line: String) -> Bool {
-		guard let offer = BeamioVoiceOfferIdentity.extractVoiceOffer(from: line) else { return false }
+	/// Whether a verified offer is past its ring window (signed expiry or the window since createdAt). Uses the offer clock.
+	/// Takes the offer object after its `callerSignature` has verified; a raw chat line is never read for this.
+	static func offerRingWindowOver(offer: [String: Any]) -> Bool {
 		func ms(_ raw: Any?) -> Double {
 			let v: Double = (raw as? Double) ?? (raw as? NSNumber)?.doubleValue
 				?? Double((raw as? String) ?? "") ?? 0
@@ -1492,19 +1405,16 @@ enum BeamioNativeVoiceSignaling {
 			lock.unlock()
 			switch decision {
 			case .sendNow(let now):
-				BeamioQALog.write("busy reject now callId=\(now.callId.prefix(8))")
 				DispatchQueue.global(qos: .userInitiated).async {
 					sendDeclineUplink(offer: now, rejectReason: rejectReason)
 				}
 				return
 			case .alreadySent:
 				// Same call seen again (chat offer, then its VoIP push): one reject is enough.
-				BeamioQALog.write("busy reject already sent callId=\(callId.prefix(8))")
 				return
 			case .wait:
 				break
 			}
-			BeamioQALog.write("busy reject waits for the offer callId=\(callId.prefix(8))")
 			DispatchQueue.main.async {
 				BeamioVoipIncomingBootstrap.shared.callKit.noteBusyDeclineDeferredNoWebView(callId: callId)
 			}
@@ -1563,11 +1473,9 @@ enum BeamioNativeVoiceSignaling {
 		let pending = busyRejects.ownCallEnded()
 		lock.unlock()
 		guard !pending.isEmpty else { return }
-		BeamioQALog.write("busy reject after our call ended count=\(pending.count)")
 		DispatchQueue.global(qos: .userInitiated).async {
 			for item in pending {
 				guard let offer = resolveOfferSync(callId: item.callId, sessionId: item.sessionId) else {
-					BeamioQALog.write("busy reject skipped: no offer callId=\(item.callId.prefix(8))")
 					continue
 				}
 				sendDeclineUplink(offer: offer, rejectReason: item.reason)
@@ -1590,21 +1498,61 @@ enum BeamioNativeVoiceSignaling {
 		}
 	}
 
-	private static func sendDeclineUplink(
+	/// The one refusal of an incoming proto 3 offer, reached from E1 (chat line), E2 (mailbox or PushKit resolve,
+		/// through `parseAndVerify`) and E3 (page report). It rings nothing, caches nothing and sends no accept. The call is
+		/// marked ended first, so a CallKit report that comes later is torn at once (`reportIncoming`). A call CallKit already
+		/// lists is ended as failed through the host-ended path (`endDeclinedV3`), so the busy rule does not count it. The
+		/// decline is the existing `voice_call_reject_v1` with reason "declined" and no proto field, posted off the caller's thread.
+		/// What a decline needs from outside the product: the callee's local EOA and the chat post. Production uses `.production`;
+		/// a caller that needs the frame passes its own, so nothing process-wide is switched.
+		struct DeclineEffects {
+			var localEoa: (String) -> String?
+			var postChat: (_ text: String, _ localEoa: String, _ peerUserPgp: String, _ peerRoute: String, _ noPush: Bool) -> Bool
+
+			/// The Chat PGP record of the account pointer, and the chat post through the mailbox entry.
+			static var production: DeclineEffects {
+				DeclineEffects(
+					localEoa: { account in BeamioChatPgpKeychain.load(eoa: account)?.eoa },
+					postChat: { text, localEoa, peerUserPgp, peerRoute, noPush in
+						BeamioVoiceV3.postChatMessage(
+							text: text, localEoa: localEoa, peerUserPgp: peerUserPgp, peerRoute: peerRoute, noPush: noPush
+						)
+					}
+				)
+			}
+		}
+
+		static func declineProto3Incoming(
+			_ offer: BeamioVoiceOfferIdentity.Resolved,
+			effects: DeclineEffects = .production
+		) {
+			markLocallyEnded(callId: offer.callId, sessionId: offer.sessionId)
+			// parseAndVerify can complete off the main thread; the CallKit host-ended path is main-thread only (its ghost-sticky
+			// guard asserts it). The local marker above stays synchronous, so a later report still sees the call as ended.
+			let endListedCall = {
+				BeamioVoipIncomingBootstrap.shared.callKit.endDeclinedV3(callId: offer.callId, sessionId: offer.sessionId)
+			}
+			if Thread.isMainThread { endListedCall() } else { DispatchQueue.main.async(execute: endListedCall) }
+			DispatchQueue.global(qos: .userInitiated).async {
+				sendDeclineUplink(offer: offer, rejectReason: "declined", effects: effects)
+			}
+		}
+
+		private static func sendDeclineUplink(
 		offer: BeamioVoiceOfferIdentity.Resolved,
-		rejectReason: String
+		rejectReason: String,
+		effects: DeclineEffects = .production
 	) {
 		// v67 §74: a timeout is never uplinked (no voice_call_timeout_v1); it is handled locally.
 		if rejectReason == "timeout" {
-			BeamioQALog.write("callee timeout: local only, no uplink callId=\(offer.callId.prefix(8))")
 			forgetOffer(callId: offer.callId, sessionId: offer.sessionId)
 			return
 		}
-		guard let secrets = BeamioChatPgpKeychain.load(eoa: BeamioNativeAccountPointer.get()) else {
+		guard let secretEoa = effects.localEoa(BeamioNativeAccountPointer.get()) else {
 			NSLog("[BeamioNativeVoice] decline — missing Chat PGP secrets in Keychain")
 			return
 		}
-		let localEoa = secrets.eoa.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+		let localEoa = secretEoa.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 		guard localEoa.hasPrefix("0x"), localEoa.count == 42 else {
 			NSLog("[BeamioNativeVoice] decline — missing local eoa in Keychain")
 			return
@@ -1623,13 +1571,8 @@ enum BeamioNativeVoiceSignaling {
 		]
 		// To the caller's mailbox: the caller has no channel while ringing.
 		let text = (try? JSONSerialization.data(withJSONObject: body)).flatMap { String(data: $0, encoding: .utf8) } ?? ""
-		let started = Date()
-		let ok = !text.isEmpty && BeamioVoiceV3.postChatMessage(
-			text: text, localEoa: localEoa,
-			peerUserPgp: offer.callerPgpArmored, peerRoute: offer.callerRouteArmored, noPush: false
-		)
-		BeamioQALog.write(
-			"decline posted callId=\(offer.callId.prefix(8)) reason=\(rejectReason) ok=\(ok ? "yes" : "no") ms=\(Int(Date().timeIntervalSince(started) * 1000))"
+		let ok = !text.isEmpty && effects.postChat(
+			text, localEoa, offer.callerPgpArmored, offer.callerRouteArmored, true
 		)
 		NSLog(
 			"[BeamioNativeVoice] decline uplink callId=%@ reason=%@ ok=%@",
@@ -1649,7 +1592,6 @@ enum BeamioNativeVoiceSignaling {
 		let snapshot = activeCall
 		lock.unlock()
 		guard let call = snapshot, call.offer.callId == callId, call.mediaEnabled else { return }
-		BeamioQALog.write("native hangup reported callId=\(callId.prefix(8))")
 		BeamioVoipIncomingBootstrap.shared.emitNativeHangupIfPageRunning(callId: callId, sessionId: call.offer.sessionId)
 	}
 
@@ -1681,7 +1623,6 @@ enum BeamioNativeVoiceSignaling {
 		case .deny:
 			// TEMPORARY FAIL-CLOSED: a locked answer ends as cancelled. The wait for
 			// the PWA entry unlock is re-enabled only after the entry and the T_load/T_in measurement land.
-			qaTrail("accept refused callId=\(callId.prefix(8)) cancelled (locked: temporary fail-closed)")
 			DispatchQueue.main.async {
 				BeamioVoipIncomingBootstrap.shared.callKit.end(callId: callId, sessionId: sessionId)
 			}
@@ -1689,14 +1630,12 @@ enum BeamioNativeVoiceSignaling {
 		}
 	}
 
-	/// After a successful unlock: start the accepts that were waiting for it.
-	static func resumeAwaitingAccepts() {
+	/// After a call-bound successful unlock, resume only that call.
+	static func resumeAwaitingAccept(callId: String) {
 		lock.lock()
-		let waiting = awaitingUnlockAccepts
+		let sessionId = awaitingUnlockAccepts[callId]
 		lock.unlock()
-		for (callId, sessionId) in waiting {
-			acceptWhenAuthorized(callId: callId, sessionId: sessionId)
-		}
+		if let sessionId { acceptWhenAuthorized(callId: callId, sessionId: sessionId) }
 	}
 
 	/// The call ended: it no longer waits for an unlock.
@@ -1724,7 +1663,6 @@ enum BeamioNativeVoiceSignaling {
 		acceptStarted.insert(callId)
 		if !mediaDeferred { calleeAudioReady.insert(callId) }
 		lock.unlock()
-		BeamioQALog.write("accept start callId=\(callId.prefix(8)) session=\(sessionId.prefix(8))")
 
 		DispatchQueue.global(qos: .userInitiated).async {
 			defer {
@@ -1736,7 +1674,6 @@ enum BeamioNativeVoiceSignaling {
 			// listen may be reconnecting, and it delivers the offer once it is back.
 			var resolvedOffer = resolveOfferSync(callId: callId, sessionId: sessionId)
 			if resolvedOffer == nil {
-				BeamioQALog.write("accept waiting for offer callId=\(callId.prefix(8))")
 				for tick in 0..<20 {
 					// The first fetch came back empty (offer not stored yet, or the
 					// entry or mailbox was briefly down): fetch again every second
@@ -1754,7 +1691,6 @@ enum BeamioNativeVoiceSignaling {
 				}
 			}
 			guard let offer = resolvedOffer else {
-				BeamioQALog.write("accept skip: no v3 offer callId=\(callId.prefix(8)); ending local call")
 				NSLog(
 					"[BeamioNativeVoice] accept skip — no v3 offer callId=%@ sessionId=%@",
 					callId,
@@ -1800,7 +1736,6 @@ enum BeamioNativeVoiceSignaling {
 		}
 		lock.unlock()
 		if let enable {
-			qaTrail("callee media on audio activate callId=\(callId.prefix(8))")
 			BeamioNativeVoiceChannel.shared.enableMedia(active: enable)
 			return
 		}
@@ -1819,7 +1754,6 @@ enum BeamioNativeVoiceSignaling {
 		completion: ((String) -> Void)?
 	) {
 		func fail(_ why: String) {
-			qaTrail("v3 accept failed: \(why) callId=\(offer.callId.prefix(8))")
 			lock.lock()
 			acceptStarted.remove(offer.callId)
 			lock.unlock()
@@ -1837,7 +1771,6 @@ enum BeamioNativeVoiceSignaling {
 		guard BeamioChatWalletKeychain.hasKey(eoa: localEoa) else {
 			return fail("no stored wallet key")
 		}
-		BeamioCallTiming.mark("accept-v3-start")
 		var made: [BeamioVoiceV3.Own] = []
 		let sealedAccept: String? = nil  // built after authorize; nothing is pre-sealed
 		do {
@@ -1899,11 +1832,9 @@ enum BeamioNativeVoiceSignaling {
 					peerUserPgp: offer.callerPgpArmored, peerRoute: offer.callerRouteArmored, noPush: true
 				)
 			}
-			BeamioQALog.write("v3 accept post attempt=\(attempt + 1) ok=\(ok ? "yes" : "no") sealed=\(sealedAccept == nil ? "no" : "yes")")
 			if ok { break }
 			Thread.sleep(forTimeInterval: 0.6 * Double(attempt + 1))
 		}
-		BeamioCallTiming.mark("accept-v3-sent")
 		guard ok else {
 			BeamioNativeVoiceChannel.shared.stop()
 			lock.lock()

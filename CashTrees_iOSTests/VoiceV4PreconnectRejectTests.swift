@@ -1,0 +1,604 @@
+import Foundation
+import Testing
+@testable import ConetChatSDK
+@testable import CashTrees_iOS
+
+/// Reject before connecting, sent by the native host: a user decline on the system surface or lock screen, a decline
+/// after the app was killed, and the busy reply to a second call. Each case drives the real ring path
+/// (`retainIncoming` verifies the offer) on a fresh host with a stand-in system. The reject binding and the post are
+/// replaced by stand-ins, so nothing leaves the process. A local deadline or a CallKit end at the ring time sends nothing.
+@MainActor
+@Suite(.serialized)
+struct VoiceV4PreconnectRejectTests {
+    private final class BundleToken {}
+
+    /// The cases use fixed call ids, and the persisted voice markers outlive a run on a reused simulator. Clear them before
+    /// each case (Swift Testing builds a new suite instance per case), so a leftover end marker cannot silence a ring.
+    init() {
+        for key in ["beamio.voice.strictEnded", "beamio.voice.locallyEnded", "beamio.voice.remoteEnded", "beamio.voice.busyRejected"] {
+            UserDefaults.standard.removeObject(forKey: key)
+        }
+    }
+
+    nonisolated private static let callee = "0x" + String(repeating: "a", count: 40)
+    nonisolated private static let tempAddress = "0x" + String(repeating: "d", count: 40)
+    nonisolated private static let sessionId = String(repeating: "9", count: 16) + String(repeating: "4", count: 16)
+
+    nonisolated private static func hex(_ digit: Character) -> String { String(repeating: String(digit), count: 32) }
+
+    nonisolated private static func nowMs() -> Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
+
+    /// B6: every offer channel needs `relayArmor` for `offerCanonical`. Use the wire fixture armor (same as ContractTests).
+    nonisolated private static func fixtureRelayArmor() -> String {
+        if let url = Bundle(for: BundleToken.self).url(forResource: "offer-accept", withExtension: "json"),
+           let root = try? JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any],
+           let offer = root["offer"] as? [String: Any],
+           let cv = offer["cv"] as? [String: Any],
+           let armor = cv["relayArmor"] as? String, !armor.isEmpty {
+            return armor
+        }
+        return ""
+    }
+
+    /// Non-guardian OpenPGP public armor from `offer-accept.json` (`cv.tempPgpArmor`): valid armor format,
+    /// not in `infra-node-table.json`, so production `verifyOfferFailureCode` returns `relay_key_check_failed`.
+    nonisolated private static func fixtureTempArmor() -> String {
+        if let url = Bundle(for: BundleToken.self).url(forResource: "offer-accept", withExtension: "json"),
+           let root = try? JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any],
+           let offer = root["offer"] as? [String: Any],
+           let cv = offer["cv"] as? [String: Any],
+           let armor = cv["tempPgpArmor"] as? String, !armor.isEmpty {
+            return armor
+        }
+        return ""
+    }
+
+    /// The account pointer is shared by every suite in the process. Set it for one case and restore it after.
+    /// The whole case runs inside `VoiceHostPointerGate`, so it never overlaps a case of another gated suite.
+    private func withPointer<T>(_ eoa: String, _ body: () async throws -> T) async rethrows -> T {
+        try await VoiceHostPointerGate.run {
+            let saved = BeamioNativeAccountPointer.get()
+            let seeded = VoiceV4FixtureGuardian.install()
+            #expect(seeded > 0, "VoiceV4FixtureGuardian.install produced 0 SiNodes")
+            BeamioNativeAccountPointer.set(eoa)
+            BeamioNativeAccountPointer.acceptRun(eoa)
+            defer {
+                VoiceV4FixtureGuardian.restore()
+                BeamioNativeAccountPointer.dropRun()
+                if saved.isEmpty { BeamioNativeAccountPointer.clear() } else { BeamioNativeAccountPointer.set(saved) }
+            }
+            return try await body()
+        }
+    }
+
+    nonisolated private static func freshKey() -> [UInt8] {
+        while true {
+            let bytes = (0..<32).map { _ in UInt8.random(in: 0...255) }
+            if BeamioNativeEthSigner.isValidKey(bytes) { return bytes }
+        }
+    }
+
+    nonisolated private static func address(of key: [UInt8]) -> String {
+        guard let addr = BeamioNativeEthSigner.address(privateKey: key)?.lowercased() else {
+            Issue.record("VoiceV4PreconnectRejectTests: address(privateKey:) returned nil")
+            return ""
+        }
+        return addr
+    }
+
+    /// An offer from `key` to `to` whose channel and offer signatures pass `BeamioVoiceV4.verifyOffer` now.
+    nonisolated private static func signedOffer(callId: String, sessionId: String, key: [UInt8], to: String,
+                                                createdAt: Int64, relayArmor: String? = nil) -> [String: Any] {
+        let from = address(of: key)
+        let expires = createdAt + 120_000
+        let armor = relayArmor ?? fixtureRelayArmor()
+        func channel(_ role: String, sid: String) -> [String: Any] {
+            var ch: [String: Any] = ["sid": sid, "key": "AAAA", "wk": "AAAA", "temp": tempAddress, "tempPgpFpr": "",
+                                     "relayArmor": armor]
+            var auth: [String: Any] = ["from": from, "validUntil": expires]
+            ch["auth"] = auth
+            guard let canonical = BeamioVoiceV4.authCanonical(callId: callId, sessionId: sessionId, role: role, channel: ch),
+                  let sig = BeamioNativeEthSigner.signEip191(privateKey: key, message: canonical) else {
+                Issue.record("VoiceV4PreconnectRejectTests: authCanonical/signEip191 failed")
+                return ch
+            }
+            auth["sig"] = sig
+            ch["auth"] = auth
+            return ch
+        }
+        var offer: [String: Any] = [
+            "type": "voice_call_offer_v1", "proto": 4, "callId": callId, "sessionId": sessionId,
+            "from": from, "to": to, "codec": "opus", "createdAt": createdAt, "expiresAt": expires,
+            "timestamp": createdAt, "cv": channel("cv", sid: hex("3")), "cV": channel("cV", sid: hex("4")),
+        ]
+        guard let canonical = BeamioVoiceV4.offerCanonical(offer),
+              let sig = BeamioNativeEthSigner.signEip191(privateKey: key, message: canonical) else {
+            Issue.record("VoiceV4PreconnectRejectTests: offerCanonical/signEip191 failed")
+            return offer
+        }
+        offer["sig"] = sig
+        return offer
+    }
+
+    /// The mailbox line for an offer: an envelope whose signed text is the offer, signed by `key`.
+    nonisolated private static func envelopeLine(_ offer: [String: Any], key: [UInt8]) -> String {
+        guard let data = try? JSONSerialization.data(withJSONObject: offer, options: [.sortedKeys]),
+              let text = String(data: data, encoding: .utf8),
+              let sig = BeamioNativeEthSigner.signEip191(privateKey: key, message: text) else {
+            Issue.record("VoiceV4PreconnectRejectTests: envelope serialization failed")
+            return ""
+        }
+        let envelope: [String: Any] = ["text": text, "signMessage": sig, "from": address(of: key)]
+        guard let line = try? JSONSerialization.data(withJSONObject: envelope, options: [.sortedKeys]),
+              let result = String(data: line, encoding: .utf8) else {
+            Issue.record("VoiceV4PreconnectRejectTests: outer envelope serialization failed")
+            return ""
+        }
+        return result
+    }
+
+    /// Counts the stand-in system calls. The host reports from the main queue; the lock keeps the reads simple.
+    nonisolated private final class SystemProbe: @unchecked Sendable {
+        private let lock = NSLock()
+        private var counts: [String: Int] = [:]
+        private var hasCall = false
+
+        func setHasCall(_ value: Bool) { lock.lock(); hasCall = value; lock.unlock() }
+        func hasCallNow() -> Bool { lock.lock(); defer { lock.unlock() }; return hasCall }
+        func bump(_ key: String) { lock.lock(); counts[key, default: 0] += 1; lock.unlock() }
+        func count(_ key: String) -> Int { lock.lock(); defer { lock.unlock() }; return counts[key] ?? 0 }
+    }
+
+    /// Records each reject the helper prepares or posts, as "callId|reason". Posts run off the main queue.
+    nonisolated private final class RejectProbe: @unchecked Sendable {
+        private let lock = NSLock()
+        private var prepared: [String] = []
+        private var posted: [String] = []
+        private var succeeds = true
+
+        func setPostSucceeds(_ value: Bool) { lock.lock(); succeeds = value; lock.unlock() }
+        func notePrepared(_ id: String) { lock.lock(); prepared.append(id); lock.unlock() }
+        func notePosted(_ id: String) -> Bool {
+            lock.lock(); defer { lock.unlock() }
+            posted.append(id)
+            return succeeds
+        }
+        func postedCount(callId: String, reason: String) -> Int {
+            lock.lock(); defer { lock.unlock() }
+            return posted.filter { $0 == "\(callId)|\(reason)" }.count
+        }
+        func preparedCount(callId: String, reason: String) -> Int {
+            lock.lock(); defer { lock.unlock() }
+            return prepared.filter { $0 == "\(callId)|\(reason)" }.count
+        }
+    }
+
+    /// Replaces the reject binding and the post for one case, then restores them. The reject text is "callId|reason",
+    /// so every post can be matched to the call and the reason it was prepared for.
+    private func withRejectStandIns<T>(_ probe: RejectProbe, _ body: () async throws -> T) async rethrows -> T {
+        let savedBinding = VoiceV4PreconnectRejectSeam.binding
+        let savedPost = VoiceV4PreconnectRejectSender.postPrepared
+        VoiceV4PreconnectRejectSeam.binding = { offer, reason, completion in
+            let callId = offer["callId"] as? String ?? ""
+            probe.notePrepared("\(callId)|\(reason)")
+            completion(CashTrees_iOS.VoiceV4PreparedReject(text: "\(callId)|\(reason)", localEoa: Self.callee,
+                                             callerUserPgp: "stand-in-user-pgp", callerRoute: "stand-in-route"))
+        }
+        VoiceV4PreconnectRejectSender.postPrepared = { prepared in probe.notePosted(prepared.text) }
+        defer {
+            VoiceV4PreconnectRejectSeam.binding = savedBinding
+            VoiceV4PreconnectRejectSender.postPrepared = savedPost
+        }
+        return try await body()
+    }
+
+    nonisolated private static func stubSystem(_ probe: SystemProbe, ringing: Bool = false) -> VoiceV4HostCall.SystemIO {
+        VoiceV4HostCall.SystemIO(
+            hasCall: { probe.hasCallNow() },
+            isRinging: { _, _ in ringing },
+            report: { _, _, done in probe.bump("report"); done(nil) },
+            start: { _, _, _ in probe.bump("start") },
+            connected: { _, _, _ in },
+            closeSurface: { _ in },
+            deactivateAudio: {},
+            end: { _, _ in probe.bump("end") },
+            legacyEnded: { _, _ in },
+            mediaReceived: { _, _ in })
+    }
+
+    nonisolated private static func stubAudio() -> VoiceV4HostCall.AudioIO {
+        VoiceV4HostCall.AudioIO(start: { _ in }, stop: {}, setMuted: { _ in }, play: { _ in })
+    }
+
+    private static func waitFor(_ seconds: Double = 2, until condition: () -> Bool) async -> Bool {
+        let until = Date().addingTimeInterval(seconds)
+        repeat {
+            if condition() { return true }
+            try? await Task.sleep(for: .milliseconds(20))
+        } while Date() < until
+        return condition()
+    }
+
+    // MARK: - User decline before connecting
+
+    @Test func userDeclineOfARingingCallSendsOneDeclinedRejectAndEndsTheRing() async {
+        let key = Self.freshKey()
+        let callId = Self.hex("6")
+        let rejects = RejectProbe()
+        await withPointer(Self.callee) {
+            await withRejectStandIns(rejects) {
+                let system = SystemProbe()
+                let host = VoiceV4HostCall(verification: VoiceV4FixtureGuardian.verification, system: Self.stubSystem(system), audio: Self.stubAudio())
+                host.retainIncoming(Self.signedOffer(callId: callId, sessionId: Self.sessionId, key: key,
+                                                     to: Self.callee, createdAt: Self.nowMs()))
+                #expect(await Self.waitFor { system.count("report") == 1 })
+                host.systemEnded(callId: callId, sessionId: Self.sessionId, userDeclined: true)
+                #expect(await Self.waitFor { rejects.postedCount(callId: callId, reason: "declined") == 1 })
+                // CallKit has already ended this call, so the host does not end it again.
+                #expect(system.count("end") == 0)
+                // A second end of the same call finds no owned call, so it sends nothing more.
+                host.systemEnded(callId: callId, sessionId: Self.sessionId, userDeclined: true)
+                try? await Task.sleep(for: .milliseconds(200))
+                #expect(rejects.postedCount(callId: callId, reason: "declined") == 1)
+            }
+        }
+    }
+
+    @Test func aSilentLocalEndOrACallKitEndAtRingTimeSendsNothing() async {
+        let key = Self.freshKey()
+        let callId = Self.hex("7")
+        let rejects = RejectProbe()
+        await withPointer(Self.callee) {
+            await withRejectStandIns(rejects) {
+                let system = SystemProbe()
+                let host = VoiceV4HostCall(verification: VoiceV4FixtureGuardian.verification, system: Self.stubSystem(system), audio: Self.stubAudio())
+                host.retainIncoming(Self.signedOffer(callId: callId, sessionId: Self.sessionId, key: key,
+                                                     to: Self.callee, createdAt: Self.nowMs()))
+                #expect(await Self.waitFor { system.count("report") == 1 })
+                host.systemEnded(callId: callId, sessionId: Self.sessionId, userDeclined: false)
+                try? await Task.sleep(for: .milliseconds(300))
+                #expect(rejects.postedCount(callId: callId, reason: "declined") == 0)
+                // The system end already happened on the CallKit side, so the host does not end it again.
+                #expect(system.count("end") == 0)
+            }
+        }
+    }
+
+    @Test func aRingPastItsLocalDeadlineIsATimeoutAndSendsNothing() async {
+        let key = Self.freshKey()
+        let callId = Self.hex("8")
+        let rejects = RejectProbe()
+        await withPointer(Self.callee) {
+            await withRejectStandIns(rejects) {
+                let system = SystemProbe()
+                let host = VoiceV4HostCall(verification: VoiceV4FixtureGuardian.verification, system: Self.stubSystem(system), audio: Self.stubAudio())
+                // The deadline is min(expiresAt, createdAt + 60 s): about 500 ms from now, before the 1 s timer fires.
+                host.retainIncoming(Self.signedOffer(callId: callId, sessionId: Self.sessionId, key: key,
+                                                     to: Self.callee, createdAt: Self.nowMs() - 59_500))
+                #expect(await Self.waitFor { system.count("report") == 1 })
+                try? await Task.sleep(for: .milliseconds(700))
+                host.systemEnded(callId: callId, sessionId: Self.sessionId, userDeclined: true)
+                try? await Task.sleep(for: .milliseconds(200))
+                #expect(rejects.postedCount(callId: callId, reason: "declined") == 0)
+            }
+        }
+    }
+
+    @Test func aCallerCancelBeforeConnectSendsNothing() async {
+        let key = Self.freshKey()
+        let callId = Self.hex("9")
+        let rejects = RejectProbe()
+        await withPointer(Self.callee) {
+            await withRejectStandIns(rejects) {
+                let system = SystemProbe()
+                let host = VoiceV4HostCall(verification: VoiceV4FixtureGuardian.verification, system: Self.stubSystem(system), audio: Self.stubAudio())
+                host.retainIncoming(Self.signedOffer(callId: callId, sessionId: Self.sessionId, key: key,
+                                                     to: Self.callee, createdAt: Self.nowMs()))
+                #expect(await Self.waitFor { system.count("report") == 1 })
+                host.peerCancelled(callId: callId, sessionId: Self.sessionId, from: Self.address(of: key))
+                #expect(system.count("end") == 1)
+                try? await Task.sleep(for: .milliseconds(300))
+                #expect(rejects.postedCount(callId: callId, reason: "declined") == 0)
+            }
+        }
+    }
+
+    // MARK: - Decline after the app was killed
+
+    @Test func killedProcessDeclineRejectsTheVerifiedOfferOnceAndNeverRings() async {
+        let key = Self.freshKey()
+        let callId = Self.hex("a")
+        let rejects = RejectProbe()
+        await withPointer(Self.callee) {
+            await withRejectStandIns(rejects) {
+                let system = SystemProbe()
+                let host = VoiceV4HostCall(verification: VoiceV4FixtureGuardian.verification, system: Self.stubSystem(system), audio: Self.stubAudio())
+                let offer = Self.signedOffer(callId: callId, sessionId: Self.sessionId, key: key, to: Self.callee,
+                                             createdAt: Self.nowMs())
+                VoiceV4PreconnectRejectSender.registerKillPathDecline(callId: callId, sessionId: Self.sessionId,
+                                                                      endedBefore: false, nowMs: Self.nowMs())
+                host.receiveFetchedOffer(line: Self.envelopeLine(offer, key: key), armor: "stand-in",
+                                         callId: callId, sessionId: Self.sessionId, decryptEoa: Self.callee)
+                #expect(await Self.waitFor { rejects.postedCount(callId: callId, reason: "declined") == 1 })
+                #expect(system.count("report") == 0)
+            }
+        }
+    }
+
+    @Test func killedProcessDeclineAfterThePeerEndedSendsNothingAndDoesNotRing() async {
+        let key = Self.freshKey()
+        let callId = Self.hex("b")
+        let rejects = RejectProbe()
+        await withPointer(Self.callee) {
+            await withRejectStandIns(rejects) {
+                let system = SystemProbe()
+                let host = VoiceV4HostCall(verification: VoiceV4FixtureGuardian.verification, system: Self.stubSystem(system), audio: Self.stubAudio())
+                let offer = Self.signedOffer(callId: callId, sessionId: Self.sessionId, key: key, to: Self.callee,
+                                             createdAt: Self.nowMs())
+                // The call ended first (for example a caller cancel). The end is read before the local end mark.
+                BeamioNativeVoiceSignaling.markStrictEnded(callId: callId, sessionId: Self.sessionId)
+                VoiceV4PreconnectRejectSender.registerKillPathDecline(callId: callId, sessionId: Self.sessionId,
+                    endedBefore: VoiceV4HostCall.hasEnded(callId: callId, sessionId: Self.sessionId),
+                    nowMs: Self.nowMs())
+                host.receiveFetchedOffer(line: Self.envelopeLine(offer, key: key), armor: "stand-in",
+                                         callId: callId, sessionId: Self.sessionId, decryptEoa: Self.callee)
+                try? await Task.sleep(for: .milliseconds(300))
+                #expect(rejects.postedCount(callId: callId, reason: "declined") == 0)
+                #expect(system.count("report") == 0)
+            }
+        }
+    }
+
+    // MARK: - Busy reply
+
+    @Test func aSecondCallWhileTheFirstRingsIsRejectedBusyAndDoesNotRing() async {
+        let key = Self.freshKey()
+        let first = Self.hex("c")
+        let second = Self.hex("d")
+        let rejects = RejectProbe()
+        await withPointer(Self.callee) {
+            await withRejectStandIns(rejects) {
+                let system = SystemProbe()
+                let host = VoiceV4HostCall(verification: VoiceV4FixtureGuardian.verification, system: Self.stubSystem(system), audio: Self.stubAudio())
+                host.retainIncoming(Self.signedOffer(callId: first, sessionId: Self.sessionId, key: key,
+                                                     to: Self.callee, createdAt: Self.nowMs()))
+                #expect(await Self.waitFor { system.count("report") == 1 })
+                let laterOffer = Self.signedOffer(callId: second, sessionId: Self.sessionId, key: key,
+                                                  to: Self.callee, createdAt: Self.nowMs())
+                host.retainIncoming(laterOffer)
+                #expect(await Self.waitFor { rejects.postedCount(callId: second, reason: "busy") == 1 })
+                #expect(system.count("report") == 1)
+                // The same second call delivered again is answered once.
+                host.retainIncoming(laterOffer)
+                try? await Task.sleep(for: .milliseconds(200))
+                #expect(rejects.postedCount(callId: second, reason: "busy") == 1)
+                // The first ring is untouched: its own redelivery neither rings again nor draws a busy reply.
+                host.retainIncoming(Self.signedOffer(callId: first, sessionId: Self.sessionId, key: key,
+                                                     to: Self.callee, createdAt: Self.nowMs()))
+                try? await Task.sleep(for: .milliseconds(200))
+                #expect(system.count("report") == 1)
+                #expect(rejects.postedCount(callId: first, reason: "busy") == 0)
+            }
+        }
+    }
+
+    @Test func aCallThatArrivesWhileTheSystemHasAnotherCallIsRejectedBusy() async {
+        let key = Self.freshKey()
+        let callId = Self.hex("e")
+        let rejects = RejectProbe()
+        await withPointer(Self.callee) {
+            await withRejectStandIns(rejects) {
+                let system = SystemProbe()
+                system.setHasCall(true)
+                let host = VoiceV4HostCall(verification: VoiceV4FixtureGuardian.verification, system: Self.stubSystem(system), audio: Self.stubAudio())
+                host.retainIncoming(Self.signedOffer(callId: callId, sessionId: Self.sessionId, key: key,
+                                                     to: Self.callee, createdAt: Self.nowMs()))
+                #expect(await Self.waitFor { rejects.postedCount(callId: callId, reason: "busy") == 1 })
+                #expect(system.count("report") == 0)
+            }
+        }
+    }
+
+    @Test func aSecondCallWhoseCallerCancelledFirstGetsNoBusyReply() async {
+        let key = Self.freshKey()
+        let first = Self.hex("f")
+        let second = Self.hex("1")
+        let rejects = RejectProbe()
+        await withPointer(Self.callee) {
+            await withRejectStandIns(rejects) {
+                let system = SystemProbe()
+                let host = VoiceV4HostCall(verification: VoiceV4FixtureGuardian.verification, system: Self.stubSystem(system), audio: Self.stubAudio())
+                host.retainIncoming(Self.signedOffer(callId: first, sessionId: Self.sessionId, key: key,
+                                                     to: Self.callee, createdAt: Self.nowMs()))
+                #expect(await Self.waitFor { system.count("report") == 1 })
+                // The caller cancels the second call before its offer arrives, so the cancel is held.
+                host.peerCancelled(callId: second, sessionId: Self.sessionId, from: Self.address(of: key))
+                host.retainIncoming(Self.signedOffer(callId: second, sessionId: Self.sessionId, key: key,
+                                                     to: Self.callee, createdAt: Self.nowMs()))
+                try? await Task.sleep(for: .milliseconds(300))
+                #expect(rejects.postedCount(callId: second, reason: "busy") == 0)
+                #expect(system.count("report") == 1)
+            }
+        }
+    }
+
+    // MARK: - A1-1 relay-key check fail (non-VoIP soft path)
+
+    /// Soft path: `relay_key_check_failed` → one declined (I-6), no CallKit report, call locally ended.
+    @Test func relayKeyCheckFailedDeclinesOnceAndDoesNotRing() async {
+        let key = Self.freshKey()
+        let callId = Self.hex("5")
+        let rejects = RejectProbe()
+        let rogueArmor = Self.fixtureTempArmor()
+        #expect(!rogueArmor.isEmpty, "offer-accept.json cv.tempPgpArmor must be readable")
+        await withPointer(Self.callee) {
+            await withRejectStandIns(rejects) {
+                let system = SystemProbe()
+                let host = VoiceV4HostCall(verification: VoiceV4FixtureGuardian.verification, system: Self.stubSystem(system), audio: Self.stubAudio())
+                host.retainIncoming(Self.signedOffer(callId: callId, sessionId: Self.sessionId, key: key,
+                                                     to: Self.callee, createdAt: Self.nowMs(), relayArmor: rogueArmor))
+                #expect(await Self.waitFor(10) { rejects.postedCount(callId: callId, reason: "declined") == 1 })
+                #expect(system.count("report") == 0)
+                #expect(BeamioNativeVoiceSignaling.wasLocallyEnded(callId: callId, sessionId: Self.sessionId))
+                // Same offer again: reservation holds — no second declined, still no ring.
+                host.retainIncoming(Self.signedOffer(callId: callId, sessionId: Self.sessionId, key: key,
+                                                     to: Self.callee, createdAt: Self.nowMs(), relayArmor: rogueArmor))
+                try? await Task.sleep(for: .milliseconds(200))
+                #expect(rejects.postedCount(callId: callId, reason: "declined") == 1)
+                #expect(system.count("report") == 0)
+            }
+        }
+    }
+
+    // MARK: - The single send helper
+
+    @Test func sendOnceReleasesTheReservationOnlyAfterAFailedPost() async {
+        let callId = Self.hex("2")
+        let rejects = RejectProbe()
+        await withPointer(Self.callee) {
+            await withRejectStandIns(rejects) {
+                let prepared = CashTrees_iOS.VoiceV4PreparedReject(text: "\(callId)|declined", localEoa: Self.callee,
+                                                     callerUserPgp: "stand-in-user-pgp", callerRoute: "stand-in-route")
+                let offer: [String: Any] = ["callId": callId, "sessionId": Self.sessionId, "to": Self.callee]
+                rejects.setPostSucceeds(false)
+                VoiceV4PreconnectRejectSender.sendOnce(offer: offer, reason: "declined", prepared: prepared)
+                #expect(await Self.waitFor { rejects.postedCount(callId: callId, reason: "declined") == 1 })
+                // The failed post released the reservation, so a later attempt posts again.
+                rejects.setPostSucceeds(true)
+                VoiceV4PreconnectRejectSender.sendOnce(offer: offer, reason: "declined", prepared: prepared)
+                #expect(await Self.waitFor { rejects.postedCount(callId: callId, reason: "declined") == 2 })
+                // A successful post holds the reservation: no further post for this call.
+                VoiceV4PreconnectRejectSender.sendOnce(offer: offer, reason: "declined", prepared: prepared)
+                try? await Task.sleep(for: .milliseconds(200))
+                #expect(rejects.postedCount(callId: callId, reason: "declined") == 2)
+            }
+        }
+    }
+
+    /// Case 1: the call ended before its decline was registered. The registration reads the end first, so the
+    /// fetched offer is neither rejected nor rung.
+    @Test func registeredAfterAnEarlierEndSendsNothing() async {
+        let key = Self.freshKey()
+        let callId = Self.hex("0")
+        let rejects = RejectProbe()
+        await withPointer(Self.callee) {
+            await withRejectStandIns(rejects) {
+                let system = SystemProbe()
+                let host = VoiceV4HostCall(verification: VoiceV4FixtureGuardian.verification, system: Self.stubSystem(system), audio: Self.stubAudio())
+                let offer = Self.signedOffer(callId: callId, sessionId: Self.sessionId, key: key, to: Self.callee,
+                                             createdAt: Self.nowMs())
+                BeamioNativeVoiceSignaling.markStrictEnded(callId: callId, sessionId: Self.sessionId)
+                let ended = VoiceV4HostCall.hasEnded(callId: callId, sessionId: Self.sessionId)
+                #expect(ended)
+                VoiceV4PreconnectRejectSender.registerKillPathDecline(callId: callId, sessionId: Self.sessionId,
+                                                                      endedBefore: ended, nowMs: Self.nowMs())
+                host.receiveFetchedOffer(line: Self.envelopeLine(offer, key: key), armor: "stand-in",
+                                         callId: callId, sessionId: Self.sessionId, decryptEoa: Self.callee)
+                try? await Task.sleep(for: .milliseconds(300))
+                #expect(rejects.postedCount(callId: callId, reason: "declined") == 0)
+                #expect(system.count("report") == 0)
+            }
+        }
+    }
+
+    /// Case 2: the call is live when its decline is registered. The fetched offer is rejected exactly once and
+    /// is not rung.
+    @Test func registeredForALiveCallIsRejectedOnce() async {
+        let key = Self.freshKey()
+        let callId = String(repeating: "f", count: 16) + String(repeating: "5", count: 16)
+        let rejects = RejectProbe()
+        await withPointer(Self.callee) {
+            await withRejectStandIns(rejects) {
+                let system = SystemProbe()
+                let host = VoiceV4HostCall(verification: VoiceV4FixtureGuardian.verification, system: Self.stubSystem(system), audio: Self.stubAudio())
+                let offer = Self.signedOffer(callId: callId, sessionId: Self.sessionId, key: key, to: Self.callee,
+                                             createdAt: Self.nowMs())
+                let ended = VoiceV4HostCall.hasEnded(callId: callId, sessionId: Self.sessionId)
+                #expect(!ended)
+                VoiceV4PreconnectRejectSender.registerKillPathDecline(callId: callId, sessionId: Self.sessionId,
+                                                                      endedBefore: ended, nowMs: Self.nowMs())
+                host.receiveFetchedOffer(line: Self.envelopeLine(offer, key: key), armor: "stand-in",
+                                         callId: callId, sessionId: Self.sessionId, decryptEoa: Self.callee)
+                #expect(await Self.waitFor { rejects.postedCount(callId: callId, reason: "declined") == 1 })
+                #expect(system.count("report") == 0)
+            }
+        }
+    }
+
+    /// The ring-end threshold is 55 seconds. The classifier is pure: it reads no CallKit state.
+    @Test func ringEndThresholdIsFiftyFiveSeconds() {
+        #expect(!VoiceV4RingEndClassifier.isRingTimeout(ringSeconds: 54))
+        #expect(VoiceV4RingEndClassifier.isRingTimeout(ringSeconds: 55))
+        #expect(VoiceV4RingEndClassifier.isUserDecline(silentLocalEnd: false, ringSeconds: 54))
+        #expect(!VoiceV4RingEndClassifier.isUserDecline(silentLocalEnd: false, ringSeconds: 55))
+        #expect(!VoiceV4RingEndClassifier.isUserDecline(silentLocalEnd: true, ringSeconds: 10))
+    }
+
+    /// The classifier's result feeds systemEnded: a CallKit end at 54 seconds is a user decline and sends one reject;
+    /// an end at 55 seconds is a ring timeout and sends nothing.
+    @Test func ringEndAtFiftyFourAndFiftyFiveSecondsDrivesSystemEnded() async {
+        let key = Self.freshKey()
+        let session = String(repeating: "a", count: 16) + String(repeating: "b", count: 16)
+        let declinedId = String(repeating: "c", count: 16) + String(repeating: "1", count: 16)
+        let timedOutId = String(repeating: "d", count: 16) + String(repeating: "2", count: 16)
+        let rejects = RejectProbe()
+        await withPointer(Self.callee) {
+            await withRejectStandIns(rejects) {
+                let system = SystemProbe()
+                let host = VoiceV4HostCall(verification: VoiceV4FixtureGuardian.verification, system: Self.stubSystem(system), audio: Self.stubAudio())
+                host.retainIncoming(Self.signedOffer(callId: declinedId, sessionId: session, key: key,
+                                                     to: Self.callee, createdAt: Self.nowMs()))
+                #expect(await Self.waitFor { system.count("report") == 1 })
+                host.systemEnded(callId: declinedId, sessionId: session,
+                                 userDeclined: VoiceV4RingEndClassifier.isUserDecline(silentLocalEnd: false,
+                                                                                      ringSeconds: 54))
+                #expect(await Self.waitFor { rejects.postedCount(callId: declinedId, reason: "declined") == 1 })
+
+                host.retainIncoming(Self.signedOffer(callId: timedOutId, sessionId: session, key: key,
+                                                     to: Self.callee, createdAt: Self.nowMs()))
+                #expect(await Self.waitFor { system.count("report") == 2 })
+                host.systemEnded(callId: timedOutId, sessionId: session,
+                                 userDeclined: VoiceV4RingEndClassifier.isUserDecline(silentLocalEnd: false,
+                                                                                      ringSeconds: 55))
+                try? await Task.sleep(for: .milliseconds(300))
+                #expect(rejects.postedCount(callId: timedOutId, reason: "declined") == 0)
+            }
+        }
+    }
+
+    @Test func sendOnceRefusesAReasonOutsideTheClosedSetAndAnotherAccount() async {
+        let rejects = RejectProbe()
+        await withPointer(Self.callee) {
+            await withRejectStandIns(rejects) {
+                let callId = Self.hex("3")
+                let offer: [String: Any] = ["callId": callId, "sessionId": Self.sessionId, "to": Self.callee]
+                VoiceV4PreconnectRejectSender.sendOnce(offer: offer, reason: "timeout")
+                try? await Task.sleep(for: .milliseconds(200))
+                #expect(rejects.preparedCount(callId: callId, reason: "timeout") == 0)
+                #expect(rejects.postedCount(callId: callId, reason: "timeout") == 0)
+
+                let otherCall = Self.hex("4")
+                let other: [String: Any] = ["callId": otherCall, "sessionId": Self.sessionId,
+                                            "to": "0x" + String(repeating: "b", count: 40)]
+                VoiceV4PreconnectRejectSender.sendOnce(offer: other, reason: "declined")
+                try? await Task.sleep(for: .milliseconds(200))
+                #expect(rejects.preparedCount(callId: otherCall, reason: "declined") == 0)
+            }
+        }
+    }
+
+    /// The production seal of a pre-connect reject is `noPush: true`. The cases above replace the post,
+    /// so the seal literal is checked in the product source of the sender, the same way as the S2 guard.
+    @Test func theProductSealOfAPreconnectRejectIsNoPush() {
+        let src = Self.productSource("VoiceV4PreconnectRejectSender.swift")
+        #expect(!src.isEmpty, "product source must be readable (host FS or bundled .swift.src)")
+        #expect(src.contains("peerRoute: prepared.callerRoute, noPush: true)"))
+        #expect(!src.contains("noPush: false"))
+    }
+
+    /// Prefer live product sources under `CashTrees_iOS/`; fall back to a bundled `.swift.src`
+    /// snapshot when the Simulator sandbox blocks `#filePath` host FS reads.
+    private static func productSource(_ name: String) -> String {
+        ProductSourceReader.read(name)
+    }
+}

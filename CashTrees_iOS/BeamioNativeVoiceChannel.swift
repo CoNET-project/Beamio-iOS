@@ -1,6 +1,7 @@
 import AVFoundation
 import AudioToolbox
 import ConetChatSDK
+import CoreFoundation
 import Foundation
 import UIKit
 
@@ -11,8 +12,7 @@ final class BeamioNativeVoiceChannel: NSObject {
 
 	private let queue = DispatchQueue(label: "com.beamio.nativeVoiceChannel", qos: .userInitiated)
 	private var active: BeamioNativeVoiceSignaling.ActiveCall?
-	/// `voice_listen` SSE over plain HTTP/TCP (`BeamioSiCipherPost.postSse`).
-	/// URLSession cannot reach `http://IP` entries: ATS answers `-1022`.
+	/// `voice_listen` SSE over HTTPS/1.1 (`BeamioSiCipherPost.postSse`).
 	private var listenHandle: BeamioSiCipherPost.SseHandle?
 	/// Next uplink sequence number. Media frames and the Hang Up control frame share
 	/// one stream: the receiver (`VoiceFrameReorderBuffer`) drops any frame whose
@@ -253,9 +253,7 @@ final class BeamioNativeVoiceChannel: NSObject {
 				active.listenSessionId,
 				active.mediaEnabled ? "yes" : "no"
 			)
-			BeamioCallTiming.mark("listen-start")
 			self.firstListenOpeningSince = Date()
-			BeamioQALog.write("voice start role=\(active.role.rawValue) callId=\(active.offer.callId.prefix(8)) listen=\(active.listenSessionId.prefix(8)) media=\(active.mediaEnabled)")
 			guard active.v3 != nil else {
 				// Voice protocol v3 only: a call without its channels cannot open.
 				NSLog("[BeamioNativeVoiceChannel] start skipped — no v3 channels")
@@ -385,7 +383,6 @@ final class BeamioNativeVoiceChannel: NSObject {
 		]
 		sendControlJsonUplink(body, active: active)
 		NSLog("[BeamioNativeVoiceChannel] media caps sent video=%d reason=%@", Self.localVideoCaps, reason)
-		BeamioQALog.write("voice caps sent reason=\(reason) callId=\(active.offer.callId.prefix(8))")
 	}
 
 	/// Peer capability from `voice_media_caps_v1` or a video enable control.
@@ -395,7 +392,6 @@ final class BeamioNativeVoiceChannel: NSObject {
 		if video != peerVideoCaps {
 			peerVideoCaps = video
 			NSLog("[BeamioNativeVoiceChannel] peer media caps video=%d", video)
-			BeamioNativeVoiceSignaling.qaTrail("video peer caps=\(video) callId=\(active.offer.callId)")
 		}
 		// Reply once so both sides know even if our first announcement was lost.
 		if first, (json["type"] as? String) == "voice_media_caps_v1" {
@@ -409,6 +405,9 @@ final class BeamioNativeVoiceChannel: NSObject {
 
 	/// JPEG uplink for FaceTime (BJPG / BJP2 wire). Dropped when peer media session missing.
 	func sendVideoJpegFrame(_ jpeg: Data, width: Int, height: Int) {
+		DispatchQueue.main.async {
+			VoiceV4HostCall.shared.sendVideo(Self.voiceV4VideoPayload(jpeg, width: width, height: height))
+		}
 		let captureMs = Int64(Date().timeIntervalSince1970 * 1000)
 		queue.async { [weak self] in
 			guard let self, let active = self.active, self.running else { return }
@@ -503,6 +502,30 @@ final class BeamioNativeVoiceChannel: NSObject {
 		}
 	}
 
+	private static func voiceV4VideoPayload(_ jpeg: Data, width: Int, height: Int) -> Data {
+		var body = Data(jpgMagic)
+		var w = UInt16(clamping: width).littleEndian
+		var h = UInt16(clamping: height).littleEndian
+		var frame: UInt32 = 0
+		withUnsafeBytes(of: &w) { body.append(contentsOf: $0) }
+		withUnsafeBytes(of: &h) { body.append(contentsOf: $0) }
+		withUnsafeBytes(of: &frame) { body.append(contentsOf: $0) }
+		body.append(jpeg)
+		return body
+	}
+
+	func deliverV4Video(_ payload: Data) {
+		queue.async { [weak self] in
+			guard let self, let image = Self.decodeWireVideo(payload)?.image else { return }
+			let frame = self.onRemoteVideoFrame
+			let on = self.onPeerVideoEnabled
+			DispatchQueue.main.async {
+				on?(true)
+				frame?(image)
+			}
+		}
+	}
+
 	private func sendControlJsonUplink(_ body: [String: Any], active: BeamioNativeVoiceSignaling.ActiveCall) {
 		let peer = active.peerEoa.lowercased()
 		guard peer.hasPrefix("0x"), peer.count == 42 else { return }
@@ -572,7 +595,6 @@ final class BeamioNativeVoiceChannel: NSObject {
 		v2TxChunks += 1
 		if v2TxChunks == 1 {
 			NSLog("[BeamioNativeVoiceChannel] first chunk accepted")
-			BeamioQALog.write("voice first chunk accepted")
 		}
 	}
 
@@ -594,7 +616,6 @@ final class BeamioNativeVoiceChannel: NSObject {
 		listenStartedAt = nil
 		active = nil
 		if audioTally[0].n + audioTally[1].n > 0 {
-			BeamioQALog.write("audio wire v1 \(audioTally[0].line) | v2 \(audioTally[1].line)")
 		}
 		resetMediaStateLocked()
 		if let v3 {
@@ -643,7 +664,6 @@ final class BeamioNativeVoiceChannel: NSObject {
 		if reconnecting {
 			reconnecting = false
 			reconnectAttempt = 0
-			BeamioQALog.write("voice link restored")
 			NSLog("[BeamioNativeVoiceChannel] link restored")
 			DispatchQueue.main.async { BeamioInCallScreenModel.shared.setReconnecting(false) }
 		}
@@ -656,7 +676,6 @@ final class BeamioNativeVoiceChannel: NSObject {
 		let txIdle = now.timeIntervalSince(lastTxOkAt)
 		if rxIdle >= Self.linkLostLimit, txIdle >= Self.linkLostLimit {
 			linkLostFired = true
-			BeamioQALog.write("voice link lost rxIdle=\(Int(rxIdle)) txIdle=\(Int(txIdle)) attempts=\(reconnectAttempt)")
 			NSLog("[BeamioNativeVoiceChannel] connection lost rxIdle=%.0f txIdle=%.0f", rxIdle, txIdle)
 			let callId = live.offer.callId
 			let sessionId = live.offer.sessionId
@@ -675,7 +694,6 @@ final class BeamioNativeVoiceChannel: NSObject {
 			reconnecting = true
 			reconnectAttempt = 0
 			nextReconnectAt = now
-			BeamioQALog.write("voice link reconnecting listenAlive=\(listenAlive) rxIdle=\(Int(rxIdle))")
 			DispatchQueue.main.async { BeamioInCallScreenModel.shared.setReconnecting(true) }
 		}
 		guard !reconnectInFlight, now >= nextReconnectAt else { return }
@@ -701,8 +719,6 @@ final class BeamioNativeVoiceChannel: NSObject {
 		listenAlive = false
 		listenReady = false
 		let previousEntry = listenEntryIp
-		let attempt = reconnectAttempt
-		BeamioQALog.write("voice listen reconnect attempt=\(attempt) unlisten=\(unlistenFirst)")
 		reconnectQueue.async { [weak self] in
 			guard let self else { return }
 			// Same channel, same T and relay: the listen is signed again.
@@ -742,12 +758,6 @@ final class BeamioNativeVoiceChannel: NSObject {
 		listenReady = false
 		videoReady = false
 		v3OwnRelayMoved = false
-		BeamioCallTiming.mark("listen-post")
-		BeamioQALog.write(
-			"voice v3 listens role=\(active.role.rawValue) callId=\(active.offer.callId.prefix(8)) "
-				+ "relays own=\(active.v3?.ownVoice.relay?.domain ?? "-")/\(active.v3?.ownVideo.relay?.domain ?? "-") "
-				+ "peer=\(active.v3?.peerVoice.relay?.domain ?? "-")/\(active.v3?.peerVideo.relay?.domain ?? "-")"
-		)
 		// Caller: sign and encrypt the voice listen first; the video one waits for it
 		// (they share one crypto WebView, and the first word needs only voice).
 		let voiceFirst = DispatchSemaphore(value: 0)
@@ -796,7 +806,6 @@ final class BeamioNativeVoiceChannel: NSObject {
 			guard let command = BeamioVoiceV3.listenCommand(own, relay: relay),
 			      let jsonData = try? JSONSerialization.data(withJSONObject: command, options: [])
 			else {
-				BeamioQALog.write("voice v3 listen build failed which=\(which)")
 				return nil
 			}
 			let sem = DispatchSemaphore(value: 0)
@@ -816,7 +825,6 @@ final class BeamioNativeVoiceChannel: NSObject {
 		guard let entryIp = pickEntryIp(nodes: nodes, exclude: avoid) ?? pickEntryIp(nodes: nodes, exclude: exclude),
 		      let url = BeamioSiCipherPost.postUrl(for: entryIp)
 		else { return nil }
-		BeamioQALog.write("voice v3 listen post which=\(which) session=\(own.channel.sid.prefix(8))")
 		let handle = BeamioSiCipherPost.postSse(
 			url: url,
 			armor: armor,
@@ -826,7 +834,6 @@ final class BeamioNativeVoiceChannel: NSObject {
 				self?.queue.async {
 					guard let self else { return }
 					if which == .voice, self.listenGen == gen {
-						BeamioCallTiming.mark("listen-open")
 						self.listenAlive = true
 						self.firstListenOpeningSince = nil
 					}
@@ -845,7 +852,6 @@ final class BeamioNativeVoiceChannel: NSObject {
 				}
 			},
 			onClosed: { [weak self] reason in
-				BeamioQALog.write("voice v3 listen closed which=\(which) reason=\(reason ?? "eof")")
 				self?.queue.async {
 					guard let self else { return }
 					if which == .voice {
@@ -877,7 +883,6 @@ final class BeamioNativeVoiceChannel: NSObject {
 		if (obj["ok"] as? Bool) == true, (obj["type"] as? String) == "voice_ready" {
 			videoReady = true
 			videoReopenAttempt = 0
-			BeamioQALog.write("voice v3 video ready")
 		}
 	}
 
@@ -913,7 +918,6 @@ final class BeamioNativeVoiceChannel: NSObject {
 		if let mailbox = BeamioSiCipherPost.normalizeIp(BeamioChatPgpKeychain.loadMailboxIp()) { exclude.insert(mailbox) }
 		let avoidArmors = [BeamioChatPgpKeychain.loadRoutePublicArmor(eoa: BeamioNativeAccountPointer.get()), live.offer.callerRouteArmored]
 		guard let next = BeamioVoiceV3.RelayNodes.pick(excludeIps: exclude, excludeArmors: avoidArmors) else { return }
-		BeamioQALog.write("voice v3 \(which) relay \(own.relay?.domain ?? "-") did not answer; moving to \(next.domain)")
 		own.relay = next
 		if which == .voice { v3.ownVoice = own } else { v3.ownVideo = own }
 		live.v3 = v3
@@ -1003,8 +1007,6 @@ final class BeamioNativeVoiceChannel: NSObject {
 								|| now?.ownVideo.relay?.domain != videoRelay.domain
 							self.v3OwnRelayMoved = stale
 							self.v3ReadyInFlight = false
-							BeamioCallTiming.mark("channel-ready-sent")
-							BeamioQALog.write("voice v3 channel ready sent tries=\(tries)")
 							if stale { self.maybeSendV3ChannelReadyLocked() }
 							return
 						}
@@ -1012,7 +1014,6 @@ final class BeamioNativeVoiceChannel: NSObject {
 							self.queue.asyncAfter(deadline: .now() + 0.3) { attempt() }
 						} else {
 							self.v3ReadyInFlight = false
-							BeamioQALog.write("voice v3 channel ready not delivered note=\(outcome.note)")
 						}
 					}
 				}
@@ -1025,14 +1026,11 @@ final class BeamioNativeVoiceChannel: NSObject {
 	private func applyV3PeerRelaysLocked(_ json: [String: Any]) {
 		guard var live = active, var v3 = live.v3, (json["callId"] as? String) == live.offer.callId else { return }
 		let relays = BeamioVoiceV3.relays(fromReady: json)
-		let first = v3.peerVoice.relay == nil
 		if let r = relays.voice { v3.peerVoice.relay = r }
 		if let r = relays.video { v3.peerVideo.relay = r }
 		live.v3 = v3
 		active = live
 		BeamioNativeVoiceSignaling.updateV3Call(callId: live.offer.callId, v3: v3)
-		BeamioCallTiming.mark("channel-ready-rx")
-		BeamioQALog.write("voice v3 peer relays voice=\(relays.voice?.domain ?? "-") video=\(relays.video?.domain ?? "-") first=\(first)")
 		// Entries must avoid the new relays: rebuild the route.
 		uplinkRoute = nil
 		uplinkRouteResolving = false
@@ -1060,8 +1058,7 @@ final class BeamioNativeVoiceChannel: NSObject {
 		var exclude: Set<String> = []
 		if let ip = BeamioSiCipherPost.normalizeIp(relay.ip) { exclude.insert(ip) }
 		if let mailbox = BeamioSiCipherPost.normalizeIp(BeamioChatPgpKeychain.loadMailboxIp()) { exclude.insert(mailbox) }
-		let posted = BeamioSiCipherPost.post(armor: armor, nodes: BeamioChatPgpKeychain.loadSiNodes(), excludeIps: exclude, maxAttempts: 3, timeout: 8)
-		BeamioQALog.write("voice v3 unlisten session=\(own.channel.sid.prefix(8)) ok=\(posted.ok)")
+		_ = BeamioSiCipherPost.post(armor: armor, nodes: BeamioChatPgpKeychain.loadSiNodes(), excludeIps: exclude, maxAttempts: 3, timeout: 8)
 	}
 
 	/// Entry exclusions for v3 frames: both mailboxes and all four relays.
@@ -1205,17 +1202,14 @@ final class BeamioNativeVoiceChannel: NSObject {
 		      let jsonData = payload.data(using: .utf8),
 		      let obj = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any]
 		else {
-			BeamioQALog.write("voice sse non-json len=\(payload.count)")
 			return
 		}
 		if obj["ok"] as? Bool == false {
-			BeamioQALog.write("voice sse error \(obj["error"] as? String ?? "?")")
 		}
 		// The SI handshake is `voice_ready` with `ok: true` and no `kind`, so each
 		// test stands alone (an `if let kind` here hid the handshake, and v2 with it).
 		if (obj["ok"] as? Bool) == true {
 			NSLog("[BeamioNativeVoiceChannel] listen handshake ok listen=%d", Self.intValue(obj["listen"]) ?? 0)
-			BeamioQALog.write("voice v3 voice ready listen=\(Self.intValue(obj["listen"]) ?? 0) capsSent=\(capsSent)")
 			listenReady = true
 			listenAlive = true
 			maybeSendV3ChannelReadyLocked()
@@ -1248,12 +1242,10 @@ final class BeamioNativeVoiceChannel: NSObject {
 			v2RxChunks += 1
 			if v2RxChunks == 1 {
 				NSLog("[BeamioNativeVoiceChannel] first v2 chunk rx kind=%d", opened.kind)
-				BeamioQALog.write("voice v2 first chunk rx kind=\(opened.kind)")
 			}
 			handleInboundPlainLocked(opened.data, active: active, seq: opened.seq, senderTs: opened.captureMs)
 		} catch {
 			NSLog("[BeamioNativeVoiceChannel] v2 chunk open fail %@", error.localizedDescription)
-			BeamioQALog.write("voice v2 chunk open fail \(error.localizedDescription)")
 		}
 	}
 
@@ -1297,7 +1289,6 @@ final class BeamioNativeVoiceChannel: NSObject {
 					// caller identity in the frame, and a from match alone is not enough. Until the signed control frame
 					// (sig, EIP-191, canonical text; v71 §78 b) is verified, this state frame is dropped. Hang-up reaches the
 					// peer through the verified chat path.
-					BeamioQALog.write("voice channel state frame dropped (unverified control frame)")
 					return
 					// Dropped above (v71 §78 a): the unreachable local teardown that followed was removed.
 				}
@@ -1518,7 +1509,7 @@ final class BeamioNativeVoiceChannel: NSObject {
 
 	/// `BPCM` + rate + int16 PCM -> 16 kHz mono int16 bytes. A frame without the
 	/// header is treated as raw 16 kHz PCM (older native peer).
-	private static func decodeWirePcm(_ plain: Data) -> Data? {
+	static func decodeWirePcm(_ plain: Data) -> Data? {
 		let bytes = [UInt8](plain)
 		if bytes.count >= 10, Array(bytes[0 ..< 4]) == pcmMagic {
 			let rate = Int(bytes[4]) | Int(bytes[5]) << 8 | Int(bytes[6]) << 16 | Int(bytes[7]) << 24
@@ -1760,8 +1751,7 @@ final class BeamioNativeVoiceChannel: NSObject {
 		let seconds = now.timeIntervalSince(statsLastFlush)
 		statsLastFlush = now
 		let mode = videoSplitSeq ? "v2" : "v1"
-		guard let line = stats.flush(mode: mode, peerCaps: peerVideoCaps, seconds: seconds) else { return }
-		BeamioNativeVoiceSignaling.qaTrail(line)
+		guard stats.flush(mode: mode, peerCaps: peerVideoCaps, seconds: seconds) != nil else { return }
 	}
 
 	private func stopAudioEngine() {
@@ -1995,7 +1985,6 @@ final class BeamioNativeVoiceChannel: NSObject {
 			now: { Date() }
 		)
 		if r.outcome.ok, !peerChannelSeen.setTrue(), r.tries > 1 {
-			BeamioQALog.write("voice peer channel up after tries=\(r.tries)")
 		}
 		return r.outcome
 	}
@@ -2014,15 +2003,26 @@ final class BeamioNativeVoiceChannel: NSObject {
 			timeout: 6,
 			stopAfterStatusLine: false
 		)
-		var ok = (200 ..< 300).contains(r.status)
-		var note = r.error
-		if ok, let data = r.body.data(using: .utf8),
-		   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-		{
-			if let flag = obj["ok"] as? Bool { ok = flag }
-			if !ok { note = (obj["error"] as? String) ?? "ok_false" }
+		let parsed = postResult(status: r.status, body: r.body, transportError: r.error)
+		return (parsed.ok, r.status, r.ms, parsed.note)
+	}
+
+	/// A 2xx transport response does not mean the relay accepted a chunk. In
+	/// particular, only an explicit JSON boolean true can advance V4 ready or
+	/// refresh its accepted-uplink clock.
+	static func postResult(status: Int, body: String, transportError: String) -> (ok: Bool, note: String) {
+		guard (200 ..< 300).contains(status) else {
+			return (false, transportError.isEmpty ? "http_error" : transportError)
 		}
-		return (ok, r.status, r.ms, note)
+		guard let data = body.data(using: .utf8),
+		      let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+		      let flag = object["ok"] as? NSNumber,
+		      CFGetTypeID(flag) == CFBooleanGetTypeID() else {
+			return (false, "invalid_relay_ack")
+		}
+		if flag.boolValue { return (true, "") }
+		let error = object["error"] as? String
+		return (false, error?.isEmpty == false ? error! : "ok_false")
 	}
 
 	private func finishUplink(_ outcome: (ok: Bool, status: Int, ms: Int, note: String), ip: String) {

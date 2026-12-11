@@ -43,11 +43,6 @@ enum BeamioCallKitVideoButton {
 		}
 		let isVideo = isVideoRequest(activity)
 		let model = BeamioInCallScreenModel.shared
-		let handleLength = (activity.interaction?.intent as? INStartCallIntent)?
-			.contacts?.first?.personHandle?.value?.count ?? -1
-		crumb(
-			"callkit-video-activity:\(source):type=\(activity.activityType):video=\(isVideo ? "yes" : "no"):live=\(model.live ? "yes" : "no"):handleLen=\(handleLength):appState=\(UIApplication.shared.applicationState.rawValue)"
-		)
 		guard isVideo else { return false }
 		guard model.live, !model.isPrepared else {
 			// Not from our call screen (calls are kept out of Recents), so
@@ -73,25 +68,20 @@ enum BeamioCallKitVideoButton {
 		guard model.live, model.callId == callId,
 		      Date().timeIntervalSince(pendingAt) < pendingLifetime
 		else {
-			crumb("callkit-video-drop:\(reason):live=\(model.live ? "yes" : "no")")
 			clearPending()
 			return
 		}
 		guard UIApplication.shared.applicationState == .active else {
 			armActiveObserver()
-			crumb("callkit-video-wait-active:\(reason)")
 			return
 		}
 		guard model.connected else {
-			crumb("callkit-video-wait-connected:\(reason)")
 			return
 		}
 		clearPending()
 		if model.localVideoOn || model.videoToggleBusy {
-			crumb("callkit-video-already-on:\(reason)")
 			return
 		}
-		crumb("callkit-video-start:\(reason):callId=\(callId.prefix(8))")
 		model.toggleFaceTime()
 	}
 
@@ -114,9 +104,4 @@ enum BeamioCallKitVideoButton {
 		}
 	}
 
-	private static func crumb(_ line: String) {
-		NSLog("[BeamioCallKitVideo] %@", line)
-		BeamioVoipIncomingBootstrap.shared.callKit.writeBusyQaBreadcrumb(line)
-		BeamioNativeVoiceSignaling.qaTrail(line)
-	}
 }

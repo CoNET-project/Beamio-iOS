@@ -60,6 +60,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 			callIdsLock.lock()
 			callIdsStorage = newValue
 			callIdsLock.unlock()
+			scheduleBusyPublish()
 		}
 	}
 
@@ -69,35 +70,65 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 		callIds.values.contains { $0.callId == callId && !$0.isOutgoing }  // incoming only (outgoing excluded)
 	}
 
-#if BEAMIO_TEST_HOOKS
-	/// Test-only: stores (callId non-nil) or removes (nil) the identity of a CallKit UUID, through the same lock the providers use.
-	func setCallIdentityForTests(uuid: UUID, callId: String?) {
-		if let callId {
-			callIds[uuid] = CallIdentity(callId: callId, sessionId: "", displayHandle: "Beamio")
-		} else {
-			callIds.removeValue(forKey: uuid)
-		}
-	}
-#endif
 	/// UUID → when `callIds` was written ahead of `reportNewIncomingCall` completion.
 	/// Soft re-delivery must NOT treat a completed-but-dead map as "keep-inflight"
 	/// (flash-hide: CallKit died, map lingered, soft-recent-dead never re-reported).
-	private var pendingIncomingReportStartedAt: [UUID: CFAbsoluteTime] = [:]
+	private var pendingIncomingReportStartedAt: [UUID: CFAbsoluteTime] = [:] {
+		didSet { scheduleBusyPublish() }
+	}
 	/// callId → a `reportIncoming` that has not finished yet, plus the
 	/// completions of duplicate deliveries that joined it. Main thread.
-	private var inflightIncomingReports: [String: (startedAt: CFAbsoluteTime, waiters: [((Error?) -> Void)?])] = [:]
+	private var inflightIncomingReports: [String: (startedAt: CFAbsoluteTime, callId: String, sessionId: String, waiters: [((Error?) -> Void)?])] = [:] {
+		didSet { scheduleBusyPublish() }
+	}
+	/// UUID → when an outgoing dial began, from before the dial's system-call ids are booked
+	/// until its CallKit request completes. Counts as busy for the busy query.
+	private var startingOutgoingUUIDs: [UUID: CFAbsoluteTime] = [:] {
+		didSet { scheduleBusyPublish() }
+	}
+	/// Page dials accepted before an offer is sent; the reservation is short-lived and keyed by prepareId.
+	private var preparedDialReservations: [String: (token: UUID, startedAt: CFAbsoluteTime)] = [:] {
+		didSet { scheduleBusyPublish() }
+	}
+	private var nativeCallLiveGate = BeamioNativeCallLiveWire.ChangeGate()
+	var nativeCallLiveObserver: ((Bool) -> Void)?
+	/// UUIDs the host has reported ended to CallKit (`reportHostEnded`). CallKit may still list them until its own end.
+		private var hostEndedUUIDs: Set<UUID> = [] {
+			didSet { scheduleBusyPublish() }
+		}
+		/// Busy-reject placeholder UUIDs (never mapped in `callIds`). Removed when the placeholder ends.
+	private var ignoredLiveUUIDs: Set<UUID> = [] {
+		didSet { scheduleBusyPublish() }
+	}
 	/// UUIDs that have already been Answered. Unanswered `CXEndCallAction` is
 	/// Decline (must emit `callRejected` so the dialer stops ringing); answered
 	/// End is Hang Up (`callEnded`). Matches Android Decline → `callRejected`.
-	private var answeredCallUUIDs: Set<UUID> = []
+	private var answeredCallUUIDs: Set<UUID> = [] {
+		didSet { scheduleBusyPublish() }
+	}
 	/// First live Incoming/connected CallKit UUID this process owns. Busy second
 	/// calls must never `CXEndCallAction` this UUID (endZombie false-negative was
 	/// killing A when B arrived → Home idle / jitter).
-	private var stickyPrimaryUUID: UUID?
-	private var stickyPrimaryCallId: String = ""
+	private var stickyPrimaryUUID: UUID? {
+		didSet { scheduleBusyPublish() }
+	}
+	private var stickyPrimaryCallId: String = "" {
+		didSet { scheduleBusyPublish() }
+	}
 	/// Survives system CXEnd of sticky A during openURL/busy wake (v17).
 	/// Cleared only on Answer, intentional Decline of that callId, or provider reset.
-	private var stickyRingingSnapshot: CallIdentity?
+	private var stickyRingingSnapshot: CallIdentity? {
+		didSet {
+			if stickyRingingSnapshot == nil {
+				stickyRingingSince = nil
+			} else if oldValue == nil {
+				stickyRingingSince = CFAbsoluteTimeGetCurrent()
+			}
+			scheduleBusyPublish()
+		}
+	}
+	/// When `stickyRingingSnapshot` was first set; the ghost window counts from here.
+	private var stickyRingingSince: CFAbsoluteTime?
 	/// UUIDs we ourselves asked CallKit to End (Decline / busy-flash / zombie).
 	/// System End of sticky A is NOT in this set → soft-reassert, no peer Decline.
 	private var intentionallyEndingUUIDs = Set<UUID>()
@@ -107,15 +138,21 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 	/// (getUserMedia / WebRTC must not race the system in-call layout).
 	private var pendingMediaStartUUID: UUID?
 	private var audioSessionBeforeCall: AudioSessionSnapshot?
-	/// Last successfully reported CallKit callId (debug-answer default).
-	private(set) var lastReportedCallId: String = ""
+	/// Last successfully reported CallKit callId.
+	private(set) var lastReportedCallId: String = "" {
+		didSet { scheduleBusyPublish() }
+	}
 	/// UUID of the last successful Incoming report for `lastReportedCallId`.
 	/// Soft-reassert / system CXEnd can clear `callIds` while SpringBoard chrome
 	/// still shows — browser Cancel must still `reportCall(endedAt:)` this UUID.
-	private var lastReportedUUID: UUID?
+	private var lastReportedUUID: UUID? {
+		didSet { scheduleBusyPublish() }
+	}
 	/// Every Incoming UUID we reported this process, keyed by callId. Survives
 	/// map clears so remote Cancel can tear orphan CallKit chrome.
-	private var ownedIncomingCallIds: [UUID: String] = [:]
+	private var ownedIncomingCallIds: [UUID: String] = [:] {
+		didSet { scheduleBusyPublish() }
+	}
 	var onAction: ((String, String, String) -> Void)?
 	/// Same WebView bridge as Bootstrap — dialer accept/reject without CX action.
 	private var webBridge: ((String, String, String) -> Void)?
@@ -182,13 +219,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 	/// still LIVE (Call B openURL). Delayed tear → wait-ended → report A'.
 	private var busyChromeDeadWhileLiveWatchdogWorkItems: [DispatchWorkItem] = []
 	private var busyTearWaitReportInFlight = false
-	/// v65: debug `selfProbe=pwa` holds private chrome-suspend so an in-process
-	/// second `reportIncomingCallKit` (mustReport=false) can run without a
-	/// second openURL. openURL of call B was activating the scene and SpringBoard
-	/// dismissed sticky Incoming while the observer stayed LIVE.
-	private var debugSelfProbeSuspendHold = false
-	private var debugSelfProbeBgTask: UIBackgroundTaskIdentifier = .invalid
-	private var debugSelfProbeTimers: [Timer] = []
 	/// v66: `callRejected` while Background wakes WKWebView. Hold until foreground.
 	private var deferredForegroundWebEmits: [(action: String, callId: String, sessionId: String)] = []
 
@@ -262,9 +292,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 			softReassertAttempt,
 			busyChromeRescueOpenAttempts
 		)
-		writeBusyQaBreadcrumb(
-			"soft-reassert-storm-abort:\(cid.isEmpty ? "-" : cid):attempt=\(softReassertAttempt):rescue=\(busyChromeRescueOpenAttempts):\(reason)"
-		)
 		pendingSoftReassertWorkItem?.cancel()
 		pendingSoftReassertWorkItem = nil
 		softReassertInFlight = false
@@ -307,6 +334,16 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 		snapshotCallId == dismissedCallId && snapshotSessionId == dismissedSessionId
 	}
 
+	/// Unanswered incoming calls still ringing on this device, with the callee the offer names (`to`, empty when no offer is known).
+	/// Read only: used by the lock path that ends ringing calls.
+	func ringingIncomingCalls() -> [(callId: String, sessionId: String, to: String)] {
+		callIds.compactMap { uuid, identity -> (callId: String, sessionId: String, to: String)? in
+			guard !identity.isOutgoing, !answeredCallUUIDs.contains(uuid), !identity.callId.isEmpty else { return nil }
+			let to = BeamioNativeVoiceSignaling.cachedOffer(callId: identity.callId, sessionId: identity.sessionId)?.to ?? ""
+			return (callId: identity.callId, sessionId: identity.sessionId, to: to)
+		}
+	}
+
 	func dismissIncomingSystemCall(callId: String, sessionId: String, includeAnswered: Bool = false) -> Bool {
 		guard let uuid = callIds.first(where: {
 			$0.value.callId == callId && !$0.value.isOutgoing && (sessionId.isEmpty || $0.value.sessionId == sessionId)
@@ -327,31 +364,12 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 		intentionallyEndingUUIDs.insert(uuid)
 	}
 
-	/// True when another owned call is the sticky primary.
-	/// Orphan sticky (pointer set but map/observer empty) still counts — otherwise
-	/// a second openURL races past the busy gate, `recreateProvider` wipes A, and
-	/// after-b lands on Home idle. v17: also honor `stickyRingingSnapshot` after
-	/// system CXEnd cleared the UUID but we still own ringing A.
-	func hasStickyPrimaryExcluding(callId: String, sessionId: String = "") -> Bool {
-		if let sticky = stickyPrimaryUUID {
-			if let id = callIds[sticky], matches(id, callId: callId, sessionId: sessionId) {
-				return false
-			}
-			return true
-		}
-		if let snap = stickyRingingSnapshot {
-			if matches(snap, callId: callId, sessionId: sessionId) {
-				return false
-			}
-			return true
-		}
-		return false
-	}
-
-	/// Single busy gate used by report / DeepLink / wasBusy completion.
+	/// Single busy gate used by report / DeepLink / wasBusy completion. The sticky primary and the ringing
+	/// window are part of the shared rule (`BeamioBusyRule` via `gatherBusyInputs`), so this gate has no
+	/// sticky branch of its own. A live sticky call still counts as busy; a sticky that CallKit no longer
+	/// lists counts only for the 75 s ghost window, and never when it has no identity.
 	func isStickyOrBusyExcluding(callId: String, sessionId: String = "") -> Bool {
-		hasStickyPrimaryExcluding(callId: callId, sessionId: sessionId)
-			|| isBusyExcluding(callId: callId, sessionId: sessionId)
+		isBusyExcluding(callId: callId, sessionId: sessionId)
 	}
 
 	/// v27: sticky primary UUID still listed as non-ended in CallKit observer.
@@ -379,15 +397,8 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 			liveBefore ? "yes" : "no",
 			reason
 		)
-		writeBusyQaBreadcrumb(
-			"ghost-sticky-tear:\(sticky.uuidString):live=\(liveBefore ? "yes" : "no"):\(reason)"
-		)
 		markIntentionallyEnding(sticky)
-		provider.reportCall(
-			with: sticky,
-			endedAt: Date(),
-			reason: .failed
-		)
+		reportHostEnded(sticky, reason: .failed)
 		clearStickyPrimary(uuid: sticky)
 		callIds.removeValue(forKey: sticky)
 		answeredCallUUIDs.remove(sticky)
@@ -396,9 +407,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 		let end = CXEndCallAction(call: sticky)
 		controller.request(CXTransaction(action: end)) { [weak self] err in
 			self?.intentionallyEndingUUIDs.remove(sticky)
-			self?.writeBusyQaBreadcrumb(
-				"ghost-sticky-cxend-done:\(sticky.uuidString):err=\(err?.localizedDescription ?? "nil"):\(reason)"
-			)
 		}
 		let waitDeadline = Date().addingTimeInterval(0.35)
 		while Date() < waitDeadline {
@@ -411,12 +419,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 				before: Date().addingTimeInterval(0.05)
 			)
 		}
-		let stillLive = controller.callObserver.calls.contains {
-			$0.uuid == sticky && !$0.hasEnded
-		}
-		writeBusyQaBreadcrumb(
-			"ghost-sticky-tear-wait-done:live=\(stillLive ? "yes" : "no"):\(sticky.uuidString):\(reason)"
-		)
 	}
 
 	/// v80/v81: Clear orphan / remote-ended / invisible-Pending sticky before busy
@@ -464,11 +466,12 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 				displayHandle: display,
 				chromeTitle: chrome
 			)
+			// A non-pass verdict kept while this call had no map entry is closed now (CallKit already holds the call).
+			DispatchQueue.main.async { BeamioCallKeyVerdictClose.closePendingIfJudged(callId: incoming, sessionId: sid) }
 			rememberOwnedIncoming(uuid: uuid, callId: incoming)
 			if stickyPrimaryUUID == nil || stickyPrimaryUUID == uuid {
 				adoptStickyPrimary(uuid: uuid, callId: incoming)
 			}
-			writeBusyQaBreadcrumb("\(crumb):\(uuid.uuidString):in=\(incoming):\(reason)")
 		}
 
 		// v81: End live CallKit UUIDs with no callIds map (busy-flash leftovers
@@ -480,7 +483,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 			guard stickyPrimaryUUID != call.uuid else { return nil }
 			return (call.uuid, call.isOutgoing)
 		}
-		for (uuid, outgoing) in unmappedLive {
+		for (uuid, _) in unmappedLive {
 			if !incoming.isEmpty, protectSameIncoming.contains(uuid) {
 				healUnmappedOwned(uuid, crumb: "ghost-unmapped-keep-owned")
 				continue
@@ -492,9 +495,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 				if ownedCid == incoming || incoming.isEmpty {
 					healUnmappedOwned(uuid, crumb: "ghost-unmapped-keep-owned")
 				} else {
-					writeBusyQaBreadcrumb(
-						"ghost-unmapped-keep-other-owned:\(uuid.uuidString):owned=\(ownedCid):ask=\(incoming):\(reason)"
-					)
 					if callIds[uuid] == nil {
 						let snap = stickyRingingSnapshot
 						let display = snap?.displayHandle ?? "Beamio"
@@ -509,6 +509,8 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 							displayHandle: display,
 							chromeTitle: chrome
 						)
+						// A non-pass verdict kept while this call had no map entry is closed now (CallKit holds the call).
+						DispatchQueue.main.async { BeamioCallKeyVerdictClose.closePendingIfJudged(callId: ownedCid, sessionId: sid) }
 					}
 				}
 				continue
@@ -517,9 +519,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 				healUnmappedOwned(uuid, crumb: "ghost-unmapped-keep-lastReported")
 				continue
 			}
-			writeBusyQaBreadcrumb(
-				"ghost-unmapped-live-tear:\(uuid.uuidString):outgoing=\(outgoing ? "yes" : "no"):\(reason)"
-			)
 			tearGhostStickyUUID(uuid, reason: "unmapped-\(reason)")
 			tore = true
 		}
@@ -529,9 +528,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 				callId: snap.callId,
 				sessionId: snap.sessionId
 			) {
-				writeBusyQaBreadcrumb(
-					"ghost-snap-remote-ended-clear:\(snap.callId):\(reason)"
-				)
 				stickyRingingSnapshot = nil
 				tore = true
 			}
@@ -550,9 +546,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 				callId: id.callId,
 				sessionId: id.sessionId
 			) {
-				writeBusyQaBreadcrumb(
-					"ghost-sticky-remote-ended-tear:\(id.callId):\(sticky.uuidString):\(reason)"
-				)
 				tearGhostStickyUUID(sticky, reason: reason)
 				return true
 			}
@@ -568,26 +561,16 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 			let stickyLive = controller.callObserver.calls.first {
 				$0.uuid == sticky && !$0.hasEnded
 			}
-			let appActive = UIApplication.shared.applicationState == .active
 			if incomingDifferent {
 				guard let stickyLive else {
-					writeBusyQaBreadcrumb(
-						"ghost-sticky-dead-map-clear:\(id.callId):\(sticky.uuidString):incoming=\(incoming):\(reason)"
-					)
 					tearGhostStickyUUID(sticky, reason: "dead-map-\(reason)")
 					return true
 				}
 				if !stickyLive.hasConnected {
 					if busyChromePresumedDead {
-						writeBusyQaBreadcrumb(
-							"ghost-sticky-invisible-pending-tear:\(id.callId):\(sticky.uuidString):active=\(appActive ? "yes" : "no"):presumedDead=yes:incoming=\(incoming):\(reason)"
-						)
 						tearGhostStickyUUID(sticky, reason: "invisible-pending-\(reason)")
 						return true
 					}
-					writeBusyQaBreadcrumb(
-						"ghost-sticky-invisible-pending-keep:\(id.callId):\(sticky.uuidString):live=yes:incoming=\(incoming):\(reason)"
-					)
 					return tore
 				}
 			}
@@ -602,9 +585,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 			healUnmappedOwned(sticky, crumb: "ghost-sticky-orphan-heal")
 			return tore
 		}
-		writeBusyQaBreadcrumb(
-			"ghost-sticky-orphan-tear:\(sticky.uuidString):primaryCallId=\(stickyPrimaryCallId.isEmpty ? "-" : stickyPrimaryCallId):\(reason)"
-		)
 		tearGhostStickyUUID(sticky, reason: reason)
 		return true
 	}
@@ -649,16 +629,13 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 	///
 	/// After a PushKit cold launch on a locked phone, iOS suspends the app soon
 	/// after the call ends; the delivered-notification query answers
-	/// asynchronously and never ran (SE 2026-11-04 R3: the alert stayed on the
+	/// asynchronously and never ran (the alert stayed on the
 	/// lock screen). Hold a background task until the removal was requested.
 	func sweepStaleCallAlerts(reason: String) {
 		let live = liveCallIds()
 		let task = BackgroundTaskBox(name: "call-alert-sweep")
-		BeamioCallAlertTray.removeStale(liveCallIds: live) { [weak self] callAlerts, removed in
+		BeamioCallAlertTray.removeStale(liveCallIds: live) { callAlerts, removed in
 			DispatchQueue.main.async {
-				self?.writeBusyQaBreadcrumb(
-					"call-alert-sweep:\(reason):alerts=\(callAlerts):removed=\(removed):live=\(live.count):state=\(UIApplication.shared.applicationState.rawValue)"
-				)
 				// Let the removal request leave before iOS may suspend us.
 				DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { task.end() }
 			}
@@ -699,7 +676,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 	/// Blocks force-suspend / chrome-rescue activate while sticky A must stay.
 	/// v36: re-armed on soft-reassert OK (~default 18s) so becameActive cannot
 	/// private-suspend the freshly reported call; banner = HOME, not suspend.
-	/// v41: default **30s** — v40 QA after-b was ~17s after Call B; 18s window
+	/// v41: default **30s** — after Call B recovery was ~17s; 18s window
 	/// expired before settle finished. busy-resuspend is allowed under this guard.
 	func armBusyChromeGuard(reason: String, seconds: CFTimeInterval = 30) {
 		busyChromeGuardUntil = CFAbsoluteTimeGetCurrent() + seconds
@@ -709,41 +686,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 			seconds
 		)
 	}
-
-	/// QA breadcrumb: NSLog always; QA builds also append to Documents/busy-qa-breadcrumb.log (syslog often empty).
-	/// v41: `synchronizeFile` so a mid-write process suspend still leaves the line.
-	/// Shared with `BeamioVoipIncomingBootstrap` (PushKit / soft cancel paths).
-	func writeBusyQaBreadcrumb(_ line: String) {
-		NSLog("[BeamioCallKit] qa-breadcrumb %@", line)
-		#if DEBUG || BEAMIO_QA
-		writeBusyQaBreadcrumbFile(line)
-		#endif
-	}
-
-	#if DEBUG || BEAMIO_QA
-	/// QA builds only: the file never ships in Release (nothing in the app reads it).
-	private func writeBusyQaBreadcrumbFile(_ line: String) {
-		let text = "\(ISO8601DateFormatter().string(from: Date())) \(line)\n"
-		guard let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
-			return
-		}
-		let url = dir.appendingPathComponent("busy-qa-breadcrumb.log")
-		if let data = text.data(using: .utf8) {
-			if FileManager.default.fileExists(atPath: url.path) {
-				if let handle = try? FileHandle(forWritingTo: url) {
-					defer {
-						try? handle.synchronize()
-						try? handle.close()
-					}
-					_ = try? handle.seekToEnd()
-					try? handle.write(contentsOf: data)
-				}
-			} else {
-				try? data.write(to: url, options: .atomic)
-			}
-		}
-	}
-	#endif
 
 	func clearBusyChromeGuard(reason: String) {
 		guard busyChromeGuardUntil > 0 else { return }
@@ -765,15 +707,12 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 	}
 
 	/// v62–v63 FAIL: chrome-dead-while-LIVE watchdog tore sticky A then
-	/// report-invoke left Home idle / paste overlay (Carol’s iMac). Product
+	/// report-invoke left Home idle / paste overlay (a test iMac). Product
 	/// busy gate must **not** tear the first ringing call to “rescue” chrome.
 	/// **v64:** this scheduler is an absolute no-op. Sticky DEAD still recovers
 	/// via `callObserver` / `becameActive` → `restoreStickyCallKitChrome`.
 	private func scheduleBusyChromeDeadWhileLiveWatchdog(reason: String) {
 		cancelBusyChromeDeadWhileLiveWatchdog()
-		writeBusyQaBreadcrumb(
-			"chrome-dead-while-live-watchdog-disabled-v64:\(reason)"
-		)
 		NSLog(
 			"[BeamioCallKit] chrome-dead-while-LIVE watchdog DISABLED (v64 noop) reason=%@",
 			reason
@@ -793,22 +732,13 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 			"[BeamioCallKit] busy chrome-dead-while-LIVE watchdog SYNC arm (v63 RunLoop) reason=%@",
 			reason
 		)
-		writeBusyQaBreadcrumb(
-			"chrome-dead-while-live-watchdog-sync-arm:\(reason)"
-		)
 		// Spins between fires keep CallKit observer callbacks draining.
 		let spinSeconds: [TimeInterval] = [1.5, 1.5]
 		for (index, spin) in spinSeconds.enumerated() {
 			guard isBusyChromeGuardActive() else {
-				writeBusyQaBreadcrumb(
-					"chrome-dead-while-live-sync-stop-no-guard:\(index):\(reason)"
-				)
 				return
 			}
 			if busyTearWaitReportInFlight {
-				writeBusyQaBreadcrumb(
-					"chrome-dead-while-live-sync-stop-in-flight:\(index):\(reason)"
-				)
 				return
 			}
 			let deadline = Date().addingTimeInterval(spin)
@@ -818,9 +748,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 					before: Date().addingTimeInterval(0.05)
 				)
 			}
-			writeBusyQaBreadcrumb(
-				"chrome-dead-while-live-sync-spin-done:\(index):\(reason)"
-			)
 			runBusyChromeDeadWhileLiveWatchdog(index: index, reason: reason)
 			if busyTearWaitReportInFlight { return }
 			if !isStickyPrimaryStillLive(), !hasStickyRingingSnapshot() {
@@ -832,28 +759,16 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 	private func runBusyChromeDeadWhileLiveWatchdog(index: Int, reason: String) {
 		assert(Thread.isMainThread)
 		guard isBusyChromeGuardActive() else {
-			writeBusyQaBreadcrumb(
-				"chrome-dead-while-live-skip-no-guard:\(index):\(reason)"
-			)
 			return
 		}
 		guard answeredCallUUIDs.isEmpty else {
-			writeBusyQaBreadcrumb(
-				"chrome-dead-while-live-skip-answered:\(index):\(reason)"
-			)
 			cancelBusyChromeDeadWhileLiveWatchdog()
 			return
 		}
 		guard isStickyPrimaryStillLive() || hasStickyRingingSnapshot() else {
-			writeBusyQaBreadcrumb(
-				"chrome-dead-while-live-skip-no-sticky:\(index):\(reason)"
-			)
 			return
 		}
 		if busyTearWaitReportInFlight {
-			writeBusyQaBreadcrumb(
-				"chrome-dead-while-live-skip-in-flight:\(index):\(reason)"
-			)
 			return
 		}
 		let state = UIApplication.shared.applicationState
@@ -862,9 +777,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 			index,
 			state.rawValue,
 			reason
-		)
-		writeBusyQaBreadcrumb(
-			"chrome-dead-while-live-fire:\(index):state=\(state.rawValue):\(reason)"
 		)
 		beginBusyChromeBackgroundTaskIfNeeded(
 			reason: "chrome-dead-watchdog-\(index)-\(reason)"
@@ -883,19 +795,15 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 	private func beginBusyChromeBackgroundTaskIfNeeded(reason: String) {
 		assert(Thread.isMainThread)
 		if busyChromeBackgroundTask != .invalid {
-			writeBusyQaBreadcrumb("busy-bg-keep:\(reason)")
 			return
 		}
 		busyChromeBackgroundTask = UIApplication.shared.beginBackgroundTask(
 			withName: "BeamioBusyChromeResuspend"
 		) { [weak self] in
-			self?.writeBusyQaBreadcrumb("busy-bg-expire:\(reason)")
 			self?.endBusyChromeBackgroundTask(reason: "expire-\(reason)")
 		}
 		if busyChromeBackgroundTask == .invalid {
-			writeBusyQaBreadcrumb("busy-bg-begin-failed:\(reason)")
 		} else {
-			writeBusyQaBreadcrumb("busy-bg-begin:\(reason)")
 		}
 	}
 
@@ -903,7 +811,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 		guard busyChromeBackgroundTask != .invalid else { return }
 		UIApplication.shared.endBackgroundTask(busyChromeBackgroundTask)
 		busyChromeBackgroundTask = .invalid
-		writeBusyQaBreadcrumb("busy-bg-end:\(reason)")
 	}
 
 	/// v53: busy+LIVE → absolute noop (v52 keepalive self-destructed A).
@@ -911,7 +818,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 	/// DEAD + snap → restoreStickyCallKitChrome only.
 	func kickBusyChromeResuspendIfNeeded(reason: String) {
 		guard isBusyChromeGuardActive() else {
-			writeBusyQaBreadcrumb("kick-busy-resuspend-skip-no-guard:\(reason)")
 			return
 		}
 		cancelBusyChromeResuspend()
@@ -920,19 +826,15 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 		beginIdentityBackgroundTaskIfNeeded()
 		if isStickyPrimaryStillLive() {
 			if busyChromePresumedDead {
-				writeBusyQaBreadcrumb("kick-busy-live-presumed-dead-rescue:\(reason)")
 				kickBusyZombieRescueIfNeeded(reason: "kick-\(reason)")
 				return
 			}
-			writeBusyQaBreadcrumb("kick-busy-leave-alone-live-absolute:\(reason)")
 			return
 		}
 		if hasStickyRingingSnapshot() {
-			writeBusyQaBreadcrumb("kick-busy-dead-restore:\(reason)")
 			restoreStickyCallKitChrome(reason: "kick-dead-\(reason)")
 			return
 		}
-		writeBusyQaBreadcrumb("kick-busy-resuspend-skip-sticky-dead:\(reason)")
 	}
 
 	/// v53: sticky LIVE → never CXEnd / soft-reassert (v52 self-destruct).
@@ -940,11 +842,9 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 	func kickBusyRingKeepaliveNow(reason: String) {
 		assert(Thread.isMainThread)
 		guard isBusyChromeGuardActive() else {
-			writeBusyQaBreadcrumb("ring-keepalive-skip-no-guard:\(reason)")
 			return
 		}
 		guard answeredCallUUIDs.isEmpty else {
-			writeBusyQaBreadcrumb("ring-keepalive-skip-answered:\(reason)")
 			return
 		}
 		if isStickyPrimaryStillLive() {
@@ -952,18 +852,15 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 				"[BeamioCallKit] ring-keepalive SKIP sticky LIVE absolute (v53) reason=%@",
 				reason
 			)
-			writeBusyQaBreadcrumb("ring-keepalive-skip-sticky-live-absolute:\(reason)")
 			return
 		}
 		guard hasStickyRingingSnapshot() else {
-			writeBusyQaBreadcrumb("ring-keepalive-skip-no-snap:\(reason)")
 			return
 		}
 		NSLog(
 			"[BeamioCallKit] ring-keepalive → restoreSticky (DEAD) reason=%@",
 			reason
 		)
-		writeBusyQaBreadcrumb("ring-keepalive-dead-restore:\(reason)")
 		beginIdentityBackgroundTaskIfNeeded()
 		restoreStickyCallKitChrome(reason: "ring-keepalive-dead-\(reason)")
 	}
@@ -1039,7 +936,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 	func markBusyChromePresumedDead(reason: String) {
 		busyChromePresumedDead = true
 		NSLog("[BeamioCallKit] busy chrome presumed-dead arm reason=%@", reason)
-		writeBusyQaBreadcrumb("busy-chrome-presumed-dead:\(reason)")
 	}
 
 	func clearBusyChromePresumedDead(reason: String) {
@@ -1047,7 +943,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 		busyChromePresumedDead = false
 		cancelBusyPresumedDeadChromeRescue()
 		NSLog("[BeamioCallKit] busy chrome presumed-dead clear reason=%@", reason)
-		writeBusyQaBreadcrumb("busy-chrome-presumed-dead-clear:\(reason)")
 	}
 
 	private func cancelBusyPresumedDeadChromeRescue() {
@@ -1066,15 +961,9 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 			let item = DispatchWorkItem { [weak self] in
 				guard let self else { return }
 				guard self.isBusyChromeGuardActive() else {
-					self.writeBusyQaBreadcrumb(
-						"presumed-dead-rescue-skip-no-guard:\(idx):\(reason)"
-					)
 					return
 				}
 				guard self.busyChromePresumedDead else {
-					self.writeBusyQaBreadcrumb(
-						"presumed-dead-rescue-skip-cleared:\(idx):\(reason)"
-					)
 					return
 				}
 				guard self.answeredCallUUIDs.isEmpty else {
@@ -1082,9 +971,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 					return
 				}
 				guard self.isStickyPrimaryStillLive() || self.hasStickyRingingSnapshot() else {
-					self.writeBusyQaBreadcrumb(
-						"presumed-dead-rescue-skip-no-sticky:\(idx):\(reason)"
-					)
 					return
 				}
 				let state = UIApplication.shared.applicationState
@@ -1093,9 +979,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 					idx,
 					state.rawValue,
 					reason
-				)
-				self.writeBusyQaBreadcrumb(
-					"presumed-dead-rescue-update:\(idx):state=\(state.rawValue):\(reason)"
 				)
 				self.kickBusyZombieRescueIfNeeded(
 					reason: "presumed-dead-rescue-\(idx)-\(reason)"
@@ -1114,11 +997,9 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 	func kickBusyZombieRescueIfNeeded(reason: String) {
 		assert(Thread.isMainThread)
 		guard isBusyChromeGuardActive() else {
-			writeBusyQaBreadcrumb("zombie-rescue-kick-skip-no-guard:\(reason)")
 			return
 		}
 		guard busyChromePresumedDead else {
-			writeBusyQaBreadcrumb("zombie-rescue-kick-skip-not-presumed:\(reason)")
 			return
 		}
 		guard answeredCallUUIDs.isEmpty else {
@@ -1126,7 +1007,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 			return
 		}
 		guard isStickyPrimaryStillLive() || hasStickyRingingSnapshot() else {
-			writeBusyQaBreadcrumb("zombie-rescue-kick-skip-no-sticky:\(reason)")
 			return
 		}
 		let state = UIApplication.shared.applicationState
@@ -1138,9 +1018,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 			live ? "yes" : "no",
 			state.rawValue,
 			reason
-		)
-		writeBusyQaBreadcrumb(
-			"zombie-rescue-kick-force:\(reason):live=\(live ? "yes" : "no"):state=\(state.rawValue)"
 		)
 		softReassertStickyKeepingProtection(
 			reason: "busy-zombie-rescue-\(reason)",
@@ -1167,11 +1044,9 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 					"[BeamioCallKit] chrome-revive SKIP busy-guard+ACTIVE (v49) reason=%@",
 					reason
 				)
-				writeBusyQaBreadcrumb("chrome-revive-skip-busy-active:\(reason)")
 				return false
 			}
 			if isBusyChromeGuardActive(), state == .active, busyChromePresumedDead {
-				writeBusyQaBreadcrumb("chrome-revive-allow-presumed-dead-active:\(reason)")
 			}
 			guard answeredCallUUIDs.isEmpty else {
 				NSLog(
@@ -1216,9 +1091,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 				title,
 				reason
 			)
-			writeBusyQaBreadcrumb(
-				"chrome-revive:\(reason):uuid=\(sticky.uuidString):title=\(title)"
-			)
 			return true
 		}
 		if Thread.isMainThread {
@@ -1261,9 +1133,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 						tagged,
 						state.rawValue
 					)
-					self.writeBusyQaBreadcrumb(
-						"force-replace-live-noop-busy-active:\(tagged):state=\(state.rawValue)"
-					)
 					return
 				}
 				let revived = self.reviveStickyChromeViaCallUpdate(
@@ -1275,17 +1144,11 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 					tagged,
 					state.rawValue
 				)
-				self.writeBusyQaBreadcrumb(
-					"force-replace-live-revive:\(tagged):ok=\(revived):state=\(state.rawValue)"
-				)
 				return
 			}
 			NSLog(
 				"[BeamioCallKit] forceReplace sticky DEAD → soft-reassert reason=%@",
 				tagged
-			)
-			self.writeBusyQaBreadcrumb(
-				"force-replace-zombie:\(tagged):live=no"
 			)
 			self.beginIdentityBackgroundTaskIfNeeded()
 			self.softReassertStickyKeepingProtection(
@@ -1312,14 +1175,10 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 					"[BeamioCallKit] kickBusyZombieHeal SKIP busy+LIVE+ACTIVE (v49) reason=%@",
 					reason
 				)
-				writeBusyQaBreadcrumb("kick-heal-skip-busy-live-active:\(reason)")
 				return
 			}
-			let revived = reviveStickyChromeViaCallUpdate(
+			_ = reviveStickyChromeViaCallUpdate(
 				reason: "kick-heal-bg-\(reason)"
-			)
-			writeBusyQaBreadcrumb(
-				"kick-heal-bg-revive:\(reason):ok=\(revived):state=\(state.rawValue)"
 			)
 			return
 		}
@@ -1364,15 +1223,9 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 						state.rawValue,
 						reason
 					)
-					self.writeBusyQaBreadcrumb(
-						"zombie-heal-live-revive:\(idx):ok=\(revived ? "yes" : "no"):\(reason)"
-					)
 					// v44: never soft-reassert / chrome-rescue while sticky LIVE.
 					// ACTIVE after Call B → pulse resuspend for SpringBoard banner.
 					if state == .active {
-						self.writeBusyQaBreadcrumb(
-							"zombie-heal-live-active-resuspend:\(idx):\(reason)"
-						)
 						self.scheduleBusyChromeResuspend(
 							reason: "zombie-heal-live-\(idx)-\(reason)"
 						)
@@ -1392,9 +1245,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 					idx,
 					state.rawValue,
 					reason
-				)
-				self.writeBusyQaBreadcrumb(
-					"zombie-heal-dead-force:\(idx):\(reason)"
 				)
 				self.beginIdentityBackgroundTaskIfNeeded()
 				self.softReassertStickyKeepingProtection(
@@ -1442,7 +1292,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 	/// arm heal for delayed re-paints. Soft-reassert forceReplace only when
 	/// ACTIVE — bg `reportNewIncomingCall` fails without PushKit.
 	/// Caller must already have sync-armed `busyChromeGuard` before any async.
-	/// v41: runs **synchronously on main** (main.sync off-main). v40 QA: entire
+	/// v41: runs **synchronously on main** (main.sync off-main). Earlier builds: entire
 	/// body was `main.async`; Call B openURL (`activate=False`) suspended the
 	/// process before drain → breadcrumb only had `chrome-revive`, never
 	/// `leave-alone-live-arm-zombie-heal` → heal never armed.
@@ -1514,35 +1364,20 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 			let item = DispatchWorkItem { [weak self] in
 				guard let self else { return }
 				guard self.isBusyChromeGuardActive() else {
-					self.writeBusyQaBreadcrumb(
-						"busy-revive-skip-no-guard:\(idx):\(reason)"
-					)
 					return
 				}
 				guard self.answeredCallUUIDs.isEmpty else {
-					self.writeBusyQaBreadcrumb(
-						"busy-revive-skip-answered:\(idx):\(reason)"
-					)
 					return
 				}
 				guard self.isStickyPrimaryStillLive() else {
-					self.writeBusyQaBreadcrumb(
-						"busy-revive-skip-sticky-dead:\(idx):\(reason)"
-					)
 					return
 				}
 				let state = UIApplication.shared.applicationState
 				if state == .active {
-					self.writeBusyQaBreadcrumb(
-						"busy-revive-skip-active:\(idx):\(reason)"
-					)
 					return
 				}
-				let ok = self.reviveStickyChromeViaCallUpdate(
+				_ = self.reviveStickyChromeViaCallUpdate(
 					reason: "busy-revive-\(idx)-\(reason)"
-				)
-				self.writeBusyQaBreadcrumb(
-					"busy-revive-pulse:\(idx):ok=\(ok):state=\(state.rawValue):\(reason)"
 				)
 			}
 			busyChromeReviveWorkItems.append(item)
@@ -1561,15 +1396,9 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 			let item = DispatchWorkItem { [weak self] in
 				guard let self else { return }
 				guard self.isBusyChromeGuardActive() else {
-					self.writeBusyQaBreadcrumb(
-						"busy-dead-probe-skip-no-guard:\(idx):\(reason)"
-					)
 					return
 				}
 				guard self.answeredCallUUIDs.isEmpty else {
-					self.writeBusyQaBreadcrumb(
-						"busy-dead-probe-skip-answered:\(idx):\(reason)"
-					)
 					return
 				}
 				let live = self.isStickyPrimaryStillLive()
@@ -1583,9 +1412,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 							idx,
 							state.rawValue,
 							reason
-						)
-						self.writeBusyQaBreadcrumb(
-							"busy-dead-probe-live-presumed-dead:\(idx):state=\(state.rawValue):\(reason)"
 						)
 						if state == .active {
 							self.kickBusyZombieRescueIfNeeded(
@@ -1604,13 +1430,9 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 						state.rawValue,
 						reason
 					)
-					self.writeBusyQaBreadcrumb(
-						"busy-dead-probe-live-leave-alone:\(idx):state=\(state.rawValue):\(reason)"
-					)
 					return
 				}
 				guard self.stickyRingingSnapshot != nil || self.stickyPrimaryUUID != nil else {
-					self.writeBusyQaBreadcrumb("busy-dead-probe-no-snap:\(idx):\(reason)")
 					return
 				}
 				NSLog(
@@ -1618,7 +1440,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 					idx,
 					reason
 				)
-				self.writeBusyQaBreadcrumb("busy-dead-probe-dead-soft-reassert:\(idx):\(reason)")
 				self.beginIdentityBackgroundTaskIfNeeded()
 				self.scheduleDeferredSoftReassert(
 					reason: "busy-dead-probe-\(idx)-\(reason)",
@@ -1673,20 +1494,15 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 			cancelBusyLiveChromeRescue()
 			cancelBusyChromeDeadWhileLiveWatchdog()
 			// Suppress Universal Clipboard / pasteboard deep-link while busy
-			// (openURL wake → becomeActive must not pop “paste from Carol’s iMac”).
+			// (openURL wake → becomeActive must not pop “paste from a test iMac”).
 			BeamioDeepLink.suppressPasteboardDeferredDeepLink(forSeconds: 30)
 			// v66: do not begin BeamioBusyChromeResuspend / identity BG while
 			// sticky Incoming is LIVE. v65's begin while Background dropped
 			// the banner; the observer stayed LIVE.
-			let uuid = stickyPrimaryUUID?.uuidString ?? "-"
-			writeBusyQaBreadcrumb(
-				"leave-alone-no-bg-v66:\(reason):uuid=\(uuid):state=\(state.rawValue)"
-			)
 			if stickyRingingSnapshot == nil,
 			   let uuid = stickyPrimaryUUID,
 			   let id = callIds[uuid] {
 				stickyRingingSnapshot = id
-				writeBusyQaBreadcrumb("leave-alone-pin-snap:\(id.callId)")
 			}
 			if busyChromePresumedDead {
 				clearBusyChromePresumedDead(reason: "v64-live-clear-\(reason)")
@@ -1698,7 +1514,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 				"[BeamioCallKit] busy leave-alone live CallKit (no sticky) reason=%@",
 				reason
 			)
-			writeBusyQaBreadcrumb("leave-alone-live-callkit-no-sticky:\(reason)")
 			return
 		}
 		guard stickyRingingSnapshot != nil || stickyPrimaryUUID != nil else {
@@ -1706,14 +1521,12 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 				"[BeamioCallKit] busy sticky DEAD — no snapshot/pointer reason=%@",
 				reason
 			)
-			writeBusyQaBreadcrumb("busy-sticky-dead-no-snap:\(reason)")
 			return
 		}
 		NSLog(
 			"[BeamioCallKit] busy sticky DEAD — soft-reassert + chrome-rescue fallback (sync) reason=%@",
 			reason
 		)
-		writeBusyQaBreadcrumb("busy-sticky-dead-soft-reassert:\(reason)")
 		beginIdentityBackgroundTaskIfNeeded()
 		scheduleDeferredSoftReassert(
 			reason: "busy-dead-\(reason)",
@@ -1744,14 +1557,11 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 	private func performBusyChromeResuspendPulse(reason: String) {
 		assert(Thread.isMainThread)
 		guard isBusyChromeGuardActive() else {
-			writeBusyQaBreadcrumb("busy-resuspend-pulse-skip-no-guard:\(reason)")
 			return
 		}
 		if isStickyPrimaryStillLive() {
-			writeBusyQaBreadcrumb("busy-resuspend-pulse-skip-sticky-live-v50:\(reason)")
 			return
 		}
-		writeBusyQaBreadcrumb("busy-resuspend-immediate:\(reason)")
 		forceSuspendToKeepLiveCallChrome(reason: "busy-resuspend-immediate:\(reason)")
 	}
 
@@ -1759,7 +1569,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 		cancelBusyChromeResuspend()
 		// v50: sticky LIVE → never schedule forceSuspend (v49 killer).
 		if isStickyPrimaryStillLive() {
-			writeBusyQaBreadcrumb("busy-resuspend-schedule-skip-sticky-live-v50:\(reason)")
 			return
 		}
 		let delays: [TimeInterval] = [0.12, 0.55, 1.2, 2.4, 4.0]
@@ -1767,15 +1576,9 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 			let item = DispatchWorkItem { [weak self] in
 				guard let self else { return }
 				guard self.isBusyChromeGuardActive() else {
-					self.writeBusyQaBreadcrumb(
-						"busy-resuspend-skip-no-guard:\(idx):\(reason)"
-					)
 					return
 				}
 				if self.isStickyPrimaryStillLive() {
-					self.writeBusyQaBreadcrumb(
-						"busy-resuspend-skip-sticky-live-v50:\(idx):\(reason)"
-					)
 					return
 				}
 				self.forceSuspendToKeepLiveCallChrome(
@@ -1827,9 +1630,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 						idx,
 						reason
 					)
-					self.writeBusyQaBreadcrumb(
-						"live-chrome-rescue-active-kick:\(idx):\(reason)"
-					)
 					self.kickBusyZombieHealIfArmed(
 						reason: "live-rescue-active-\(idx)-\(reason)"
 					)
@@ -1840,9 +1640,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 					idx,
 					state.rawValue,
 					reason
-				)
-				self.writeBusyQaBreadcrumb(
-					"live-chrome-rescue:\(idx):state=\(state.rawValue):\(reason)"
 				)
 				self.requestBusyChromeRescue(
 					reason: "zombie-heal-live-rescue-\(idx)-\(reason)"
@@ -1974,6 +1771,66 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 		// v51: observe SYSTEM CXEnd that may skip perform(CXEndCallAction)
 		// (jetsam / silent drop). Sticky End under busy-guard → soft-reassert.
 		controller.callObserver.setDelegate(self, queue: .main)
+		// Seed the busy snapshot: CallKit may already hold a call after a process restart.
+		publishBusySnapshotNow()
+	}
+
+	/// Publishes the busy snapshot on the main queue after the current turn. Safe from any thread;
+	/// the manager state is read only on the main queue.
+	private func scheduleBusyPublish() {
+		DispatchQueue.main.async { [weak self] in
+			self?.publishBusySnapshotNow()
+		}
+	}
+
+	/// Builds and publishes the busy snapshot now on the main queue; from another thread it defers to main.
+	private func publishBusySnapshotNow() {
+		guard Thread.isMainThread else {
+			scheduleBusyPublish()
+			return
+		}
+		let snapshot = BeamioBusyRule.build(from: gatherBusyInputs())
+		BeamioBusyLedger.shared.publish(snapshot)
+		let live = BeamioBusyRule.isBusy(
+			snapshot,
+			excludingCallId: "",
+			excludingSessionId: "",
+			now: CFAbsoluteTimeGetCurrent()
+		)
+		if let changed = nativeCallLiveGate.changed(live) {
+			nativeCallLiveObserver?(changed)
+		}
+	}
+
+	/// Reads the manager state. Call on the main queue only. The ledger receives a copy of the result.
+	private func gatherBusyInputs() -> BeamioBusyInputs {
+		var inputs = BeamioBusyInputs()
+		inputs.cxCalls = controller.callObserver.calls.map { (uuid: $0.uuid, hasEnded: $0.hasEnded) }
+		for (uuid, identity) in callIds {
+			inputs.mapped[uuid] = BeamioBusyIdentity(callId: identity.callId, sessionId: identity.sessionId)
+		}
+		inputs.owned = ownedIncomingCallIds
+		inputs.pendingStartedAt = pendingIncomingReportStartedAt
+		for (callId, entry) in inflightIncomingReports {
+			if !entry.callId.isEmpty,
+			   VoiceV4HostCall.hasEnded(callId: entry.callId, sessionId: entry.sessionId) {
+				continue
+			}
+			inputs.inflightByCallId[callId] = entry.startedAt
+		}
+		inputs.startingOutgoing = startingOutgoingUUIDs
+		inputs.preparedDialReservations = preparedDialReservations.mapValues(\.startedAt)
+		inputs.stickyPrimaryUUID = stickyPrimaryUUID
+		inputs.stickyPrimaryCallId = stickyPrimaryCallId
+		if let snap = stickyRingingSnapshot {
+			inputs.stickyRingingSnapshot = BeamioBusyIdentity(callId: snap.callId, sessionId: snap.sessionId)
+		}
+		inputs.stickyRingingSince = stickyRingingSince
+		inputs.lastReportedUUID = lastReportedUUID
+		inputs.lastReportedCallId = lastReportedCallId
+		inputs.ignoredLiveUUIDs = ignoredLiveUUIDs
+		inputs.hostEndedUUIDs = hostEndedUUIDs
+		return inputs
 	}
 
 	/// Drop a stale CXProvider (old icon / dual-handle chrome) and build a
@@ -2048,99 +1905,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 			DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
 				completion?()
 			}
-		}
-	}
-
-	/// Device QA: `beamio://debug-end-all` — tear down every CallKit call the
-	/// system still holds (including sticky primary). Must **bypass**
-	/// `recreateProvider`'s busy/sticky block — otherwise leftover Incoming
-	/// makes end-all a no-op and the next debug-incoming is decline-only.
-	func endAllCallsForDebug() {
-		NSLog("[BeamioCallKit] debug-end-all (force)")
-		pendingSoftReassertWorkItem?.cancel()
-		pendingSoftReassertWorkItem = nil
-		softReassertInFlight = false
-		softReassertAttempt = 0
-		cancelStickyHealProbes(reason: "debug-end-all")
-		pendingChromeSuspendWorkItem?.cancel()
-		pendingChromeSuspendWorkItem = nil
-		restoreStickyChromeWorkItem?.cancel()
-		restoreStickyChromeWorkItem = nil
-		// Hold suspend during teardown so a late tag-applied cannot re-arm
-		// CallKit chrome mid-end. finishOnce must clear this — leaving it
-		// true permanently blocks every later report-ok suspend
-		// (identity-timeout-blocked-v67 consumed=1) and collapses Incoming.
-		chromeSuspendConsumed = true
-		endIdentityBackgroundTask()
-
-		// Mark every UUID intentional *before* clearing sticky so CXEnd does
-		// not schedule soft-reassert / emit callRejected.
-		var uuids = Set(callIds.keys)
-		for call in controller.callObserver.calls where !call.hasEnded {
-			uuids.insert(call.uuid)
-		}
-		if let sticky = stickyPrimaryUUID {
-			uuids.insert(sticky)
-		}
-		for uuid in uuids {
-			markIntentionallyEnding(uuid)
-		}
-
-		stickyPrimaryUUID = nil
-		stickyPrimaryCallId = ""
-		stickyRingingSnapshot = nil
-
-		let group = DispatchGroup()
-		for uuid in uuids {
-			NSLog("[BeamioCallKit] debug-end-all end uuid=%@", uuid.uuidString)
-			group.enter()
-			let end = CXEndCallAction(call: uuid)
-			controller.request(CXTransaction(action: end)) { [weak self] error in
-				if let error {
-					NSLog(
-						"[BeamioCallKit] debug-end-all CXEnd fail uuid=%@ err=%@",
-						uuid.uuidString,
-						error.localizedDescription
-					)
-					self?.provider.reportCall(with: uuid, endedAt: Date(), reason: .failed)
-				}
-				group.leave()
-			}
-			provider.reportCall(with: uuid, endedAt: Date(), reason: .remoteEnded)
-			answeredCallUUIDs.remove(uuid)
-			if pendingMediaStartUUID == uuid {
-				pendingMediaStartUUID = nil
-			}
-			callIds.removeValue(forKey: uuid)
-		}
-
-		var finished = false
-		let finishOnce: () -> Void = { [weak self] in
-			guard !finished else { return }
-			finished = true
-			guard let self else { return }
-			self.provider.invalidate()
-			self.callIds.removeAll()
-			self.answeredCallUUIDs.removeAll()
-			self.pendingMediaStartUUID = nil
-			self.clearOwnedIncomingTracking()
-			self.intentionallyEndingUUIDs.removeAll()
-			self.provider = CXProvider(configuration: Self.makeConfiguration())
-			self.provider.setDelegate(self, queue: .main)
-			// Re-arm chrome suspend for the next real inbound. Leaving
-			// chromeSuspendConsumed=true after QA teardown made report-ok
-			// hit identity-timeout-blocked forever (cancel-dismiss QA stuck).
-			self.chromeSuspendConsumed = false
-			self.clearBusyChromeGuard(reason: "debug-end-all")
-			self.writeBusyQaBreadcrumb("debug-end-all-reset-consumed")
-			NSLog("[BeamioCallKit] debug-end-all complete — provider recreated")
-		}
-
-		if uuids.isEmpty {
-			DispatchQueue.main.async(execute: finishOnce)
-		} else {
-			group.notify(queue: .main, execute: finishOnce)
-			DispatchQueue.main.asyncAfter(deadline: .now() + 1.0, execute: finishOnce)
 		}
 	}
 
@@ -2338,12 +2102,12 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 						uuid.uuidString,
 						error.localizedDescription
 					)
-					self?.provider.reportCall(with: uuid, endedAt: Date(), reason: .failed)
+					self?.reportHostEnded(uuid, reason: .failed)
 				}
 				group.leave()
 			}
 			// Tear down chrome immediately; do not wait for the async transaction.
-			provider.reportCall(with: uuid, endedAt: Date(), reason: .remoteEnded)
+			reportHostEnded(uuid, reason: .remoteEnded)
 			answeredCallUUIDs.remove(uuid)
 			if pendingMediaStartUUID == uuid {
 				pendingMediaStartUUID = nil
@@ -2381,61 +2145,59 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 		}
 	}
 
-	/// True when another incoming/outgoing CallKit call is ringing or connected.
-	/// Same `callId` re-delivery does **not** count as busy.
-	func isBusyExcluding(callId: String, sessionId: String = "") -> Bool {
-		for uuid in answeredCallUUIDs {
-			if let id = callIds[uuid], matches(id, callId: callId, sessionId: sessionId) {
-				continue
-			}
-			NSLog(
-				"[BeamioCallKit] busy — answered uuid=%@ (excluding callId=%@)",
-				uuid.uuidString,
-				callId
-			)
-			return true
+	static let preparedDialReservationSeconds: TimeInterval = 10
+
+	func admitPreparedDial(prepareId: String) -> Bool {
+		guard !prepareId.isEmpty else { return true }
+		guard !isBusyExcluding(callId: "", sessionId: "") else { return false }
+		let token = UUID()
+		let startedAt = CFAbsoluteTimeGetCurrent()
+		preparedDialReservations[prepareId] = (token, startedAt)
+		publishBusySnapshotNow()
+		DispatchQueue.main.asyncAfter(deadline: .now() + Self.preparedDialReservationSeconds) { [weak self] in
+			guard let self, self.preparedDialReservations[prepareId]?.token == token else { return }
+			self.preparedDialReservations.removeValue(forKey: prepareId)
+			self.publishBusySnapshotNow()
 		}
-		for call in controller.callObserver.calls where !call.hasEnded {
-			if let id = callIds[call.uuid], matches(id, callId: callId, sessionId: sessionId) {
-				continue
-			}
-			NSLog(
-				"[BeamioCallKit] busy — live CXCall uuid=%@ outgoing=%@ (excluding callId=%@)",
-				call.uuid.uuidString,
-				call.isOutgoing ? "yes" : "no",
-				callId
-			)
-			return true
-		}
-		for (uuid, id) in callIds {
-			if matches(id, callId: callId, sessionId: sessionId) { continue }
-			if let call = controller.callObserver.calls.first(where: { $0.uuid == uuid }),
-			   call.hasEnded
-			{
-				continue
-			}
-			NSLog(
-				"[BeamioCallKit] busy — mapped callId=%@ uuid=%@ outgoing=%@ (excluding callId=%@)",
-				id.callId,
-				uuid.uuidString,
-				id.isOutgoing ? "yes" : "no",
-				callId
-			)
-			return true
-		}
-		return false
+		return true
 	}
 
-	/// Second inbound while ringing/connected: **keep the live CallKit UI**.
-	///
-	/// Device QA (build 7): `reportNewIncomingCall` + instant `.declinedElsewhere`
-	/// still tore down the *first* ringing banner (after-b → Home idle) even with
-	/// `maximumCallGroups = 2`. So non-PushKit paths **skip CallKit entirely** —
-	/// signaling + `emitToWeb(callRejected)` still run from `reportIncomingCallKit`.
-	///
-	/// PushKit **must** call `reportNewIncomingCall` before its completion; then
-	/// end **only** that new UUID via `CXEndCallAction` (never `endZombieCalls`,
-	/// never add to `callIds`).
+	func releasePreparedDial(prepareId: String) {
+		guard !prepareId.isEmpty, preparedDialReservations.removeValue(forKey: prepareId) != nil else { return }
+		publishBusySnapshotNow()
+	}
+
+	func clearPreparedDialReservations() {
+		guard !preparedDialReservations.isEmpty else { return }
+		preparedDialReservations.removeAll()
+		publishBusySnapshotNow()
+	}
+
+	func hasNativeCallNow() -> Bool {
+		isBusyExcluding(callId: "", sessionId: "")
+	}
+
+	/// True when another call holds the device: ringing, answering, connected, dialing or ringing back.
+	/// The same `callId` or `sessionId` re-delivery does **not** count as busy.
+	/// Uses the same rule as the chat SDK busy query (`BeamioBusyRule`), so the gate and the SDK agree on one source.
+	func isBusyExcluding(callId: String, sessionId: String = "") -> Bool {
+		let snapshot = BeamioBusyRule.build(from: gatherBusyInputs())
+		let busy = BeamioBusyRule.isBusy(
+			snapshot,
+			excludingCallId: callId,
+			excludingSessionId: sessionId,
+			now: CFAbsoluteTimeGetCurrent()
+		)
+		if busy {
+			NSLog("[BeamioCallKit] busy — shared rule (excluding callId=%@)", callId)
+		}
+		return busy
+	}
+
+	/// Second inbound while ringing/connected: keep the live CallKit UI.
+	/// Non-PushKit paths skip a second CallKit report; signaling still runs.
+	/// PushKit must still call `reportNewIncomingCall` before completion, then
+	/// end only that new UUID via `CXEndCallAction`.
 	func reportIncomingBusyReject(
 		callId: String,
 		handle: String,
@@ -2462,6 +2224,8 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 		let display = Self.callKitDisplayLabel(handle)
 		let uuid = UUID()
 		let update = Self.makeAudioOnlyUpdate(displayHandle: display)
+		// The placeholder is not mapped in `callIds`; it must not count as busy for the busy query.
+		ignoredLiveUUIDs.insert(uuid)
 		NSLog(
 			"[BeamioCallKit] busy-reject PushKit report callId=%@ sessionId=%@ uuid=%@ handle=%@",
 			callId,
@@ -2482,6 +2246,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 					callId,
 					error.localizedDescription
 				)
+				self.ignoredLiveUUIDs.remove(uuid)
 				self.preserveOrReassertStickyIncoming(
 					reason: "busy-pushkit-fail",
 					allowForceSuspend: false
@@ -2510,11 +2275,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 							uuid.uuidString,
 							endErr.localizedDescription
 						)
-						self.provider.reportCall(
-							with: uuid,
-							endedAt: Date(),
-							reason: .failed
-						)
+						self.reportHostEnded(uuid, reason: .failed)
 					} else {
 						NSLog(
 							"[BeamioCallKit] busy-reject CXEnd OK callId=%@ uuid=%@ (kept existing)",
@@ -2522,7 +2283,8 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 							uuid.uuidString
 						)
 					}
-					// v14: no forceSuspend after PushKit flash — same thrash as busy-skip.
+					self.ignoredLiveUUIDs.remove(uuid)
+						// v14: no forceSuspend after PushKit flash — same thrash as busy-skip.
 					self.preserveOrReassertStickyIncoming(
 						reason: "busy-flash",
 						allowForceSuspend: false
@@ -2545,6 +2307,14 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 		completion: ((Error?) -> Void)? = nil
 	) {
 		let display = Self.callKitDisplayLabel(handle)
+		if VoiceV4HostCall.hasEnded(callId: callId, sessionId: sessionId) {
+			if mustReportForPushKit {
+				reportEndedVoicePush(completion: completion)
+			} else {
+				DispatchQueue.main.async { completion?(nil) }
+			}
+			return
+		}
 		if let existing = callIds.first(where: { matches($0.value, callId: callId, sessionId: sessionId) }) {
 			let sameCallId = !callId.isEmpty && existing.value.callId == callId
 			let observerAlive = controller.callObserver.calls.contains {
@@ -2561,7 +2331,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 						"[BeamioCallKit] same-call re-delivery but remoteEnded callId=%@ — tear",
 						callId
 					)
-					writeBusyQaBreadcrumb("same-call-remote-ended-tear:\(callId)")
 					DispatchQueue.main.async { [weak self] in
 						self?.end(callId: callId, sessionId: sessionId)
 						completion?(nil)
@@ -2611,9 +2380,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 					adoptStickyPrimary(uuid: existing.key, callId: callId)
 				}
 				if !observerAlive, anyLiveSame {
-					writeBusyQaBreadcrumb(
-						"same-call-keep-inflight:\(callId):uuid=\(existing.key.uuidString)"
-					)
 				}
 				DispatchQueue.main.async { completion?(nil) }
 				return
@@ -2639,9 +2405,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 				if decision == .keepPending {
 					let age = pendingAge ?? inflightAge ?? 0
 					rememberOwnedIncoming(uuid: existing.key, callId: callId)
-					writeBusyQaBreadcrumb(
-						"stale-map-keep-inflight:\(callId):uuid=\(existing.key.uuidString):age=\(String(format: "%.2f", age))"
-					)
 					NSLog(
 						"[BeamioCallKit] same-call map keep-inflight (pending report) callId=%@ uuid=%@ age=%.2f",
 						callId,
@@ -2659,9 +2422,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 					}
 					return
 				}
-				writeBusyQaBreadcrumb(
-					"stale-map-dead-rereport:\(callId):uuid=\(existing.key.uuidString)"
-				)
 				NSLog(
 					"[BeamioCallKit] same-call map DEAD — clear and re-report callId=%@ uuid=%@",
 					callId,
@@ -2720,10 +2480,14 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 					callId,
 					mustReportForPushKit ? "yes" : "no"
 				)
-				writeBusyQaBreadcrumb("report-join-inflight:\(callId)")
 				return
 			}
-			inflightIncomingReports[inflightKey] = (CFAbsoluteTimeGetCurrent(), [])
+			inflightIncomingReports[inflightKey] = (
+				startedAt: CFAbsoluteTimeGetCurrent(),
+				callId: callId,
+				sessionId: sessionId,
+				waiters: []
+			)
 		}
 		let callerCompletion = completion
 		let completion: ((Error?) -> Void)? = { [weak self] error in
@@ -2752,6 +2516,14 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 				DispatchQueue.main.async { completion?(nil) }
 				return
 			}
+			if VoiceV4HostCall.hasEnded(callId: callId, sessionId: sessionId) {
+				if mustReportForPushKit {
+					self.reportEndedVoicePush(completion: completion)
+				} else {
+					completion?(nil)
+				}
+				return
+			}
 			// Race: another call may have become sticky while zombies ended.
 			if self.isStickyOrBusyExcluding(callId: callId, sessionId: sessionId) {
 				NSLog(
@@ -2778,10 +2550,14 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 				firstIdentity.verifiedBeamioTagApplied = true
 			}
 			self.callIds[uuid] = firstIdentity
+			// A new report for this UUID starts a new call; drop any earlier host-ended record for it.
+			self.hostEndedUUIDs.remove(uuid)
 			self.pendingIncomingReportStartedAt[uuid] = CFAbsoluteTimeGetCurrent()
 			// v84: pin ownedIncoming before reportNewIncomingCall so a racing
 			// soft clearGhost can heal/protect instead of tearing unmapped LIVE.
 			self.rememberOwnedIncoming(uuid: uuid, callId: callId)
+			// Synchronous publish: the busy answer must see this booking before the next query.
+			self.publishBusySnapshotNow()
 			NSLog(
 				"[BeamioCallKit] reportIncoming callId=%@ sessionId=%@ uuid=%@ handle=%@",
 				callId,
@@ -2790,9 +2566,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 				display
 			)
 			if knownFirstTag != nil {
-				self.writeBusyQaBreadcrumb(
-					"callkit-tag-painted:\(display):\(callId):first-report"
-				)
 			}
 			self.provider.reportNewIncomingCall(with: uuid, update: update) { [weak self] error in
 				guard let self else {
@@ -2800,6 +2573,11 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 					return
 				}
 				self.pendingIncomingReportStartedAt.removeValue(forKey: uuid)
+					if error == nil { BeamioCallKeyVerdictClose.markReported(callId: callId, sessionId: sessionId) }
+				if self.consumeEndedV4Report(uuid: uuid, callId: callId, sessionId: sessionId, error: error) {
+					completion?(error)
+					return
+				}
 				if let error {
 					let ns = error as NSError
 					NSLog(
@@ -2824,6 +2602,10 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 							completion?(error)
 							return
 						}
+						if VoiceV4HostCall.hasEnded(callId: callId, sessionId: sessionId) {
+							completion?(error)
+							return
+						}
 						if self.isStickyOrBusyExcluding(callId: callId, sessionId: sessionId) {
 							completion?(error)
 							return
@@ -2842,6 +2624,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 						self.callIds[retryUuid] = retryIdentity
 						self.pendingIncomingReportStartedAt[retryUuid] = CFAbsoluteTimeGetCurrent()
 						self.rememberOwnedIncoming(uuid: retryUuid, callId: callId)
+						self.publishBusySnapshotNow()
 						self.provider.reportNewIncomingCall(
 							with: retryUuid,
 							update: update
@@ -2851,6 +2634,11 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 								return
 							}
 							self.pendingIncomingReportStartedAt.removeValue(forKey: retryUuid)
+							if retryError == nil { BeamioCallKeyVerdictClose.markReported(callId: callId, sessionId: sessionId) }
+							if self.consumeEndedV4Report(uuid: retryUuid, callId: callId, sessionId: sessionId, error: retryError) {
+								completion?(retryError)
+								return
+							}
 							if let retryError {
 								NSLog(
 									"[BeamioCallKit] reportIncoming RETRY FAILED callId=%@ err=%@",
@@ -2871,13 +2659,12 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 							let remoteEnded = BeamioNativeVoiceSignaling.wasRemoteEnded(
 								callId: callId,
 								sessionId: sessionId
-							)
+							) || BeamioNativeVoiceSignaling.wasLocallyEnded(callId: callId, sessionId: sessionId)
 							if remoteEnded {
 								NSLog(
 									"[BeamioCallKit] RETRY OK but remoteEnded callId=%@ — tear without sticky/suspend",
 									callId
 								)
-								self.writeBusyQaBreadcrumb("retry-ok-remote-ended-tear:\(callId)")
 								self.end(callId: callId, sessionId: sessionId)
 								completion?(nil)
 								return
@@ -2910,15 +2697,11 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 					sessionId: sessionId
 				) || BeamioNativeVoiceSignaling.wasLocallyEnded(callId: callId, sessionId: sessionId)
 				BeamioNativeVoiceSignaling.noteIncomingRingStarted(callId: callId)
-				BeamioNativeVoiceSignaling.qaTrail(
-					"call reported callId=\(callId.prefix(8)) remoteEnded=\(remoteEnded)"
-				)
 				if remoteEnded {
 					NSLog(
 						"[BeamioCallKit] caller already ended callId=%@ — tear just-reported without sticky/suspend",
 						callId
 					)
-					self.writeBusyQaBreadcrumb("report-ok-remote-ended-tear:\(callId)")
 					let tear = { [weak self] in
 						self?.end(callId: callId, sessionId: sessionId)
 						completion?(nil)
@@ -2932,11 +2715,8 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 				}
 				self.restoreIdentityIfDropped(uuid: uuid, identity: firstIdentity)
 				self.adoptStickyPrimary(uuid: uuid, callId: callId)
-				// New primary report needs a fresh chrome suspend. Busy-cancel
-				// and debug-end-all set chromeSuspendConsumed=true; without a
-				// reset here scheduleSuspendAfterIdentityOrTimeout permanently
-				// early-returns (identity-timeout-blocked consumed=1) and the
-				// Incoming UI stays a collapsed strip / fails cancel QA.
+				// New primary report needs a fresh chrome suspend after busy-cancel
+				// left chromeSuspendConsumed=true.
 				if !self.isBusyChromeGuardActive() {
 					self.chromeSuspendConsumed = false
 				}
@@ -3100,9 +2880,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 			short.isEmpty ? "-" : short
 		)
 		if hasRealTag {
-			writeBusyQaBreadcrumb(
-				"callkit-tag-painted:\(paintedTitle):\(callId)"
-			)
 			// Tag is on CallKit — suspend for full-screen chrome after a brief settle.
 			noteVerifiedIdentityApplied(callId: callId)
 		}
@@ -3129,7 +2906,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 			self.pendingChromeSuspendWorkItem = nil
 			let busyGuard = self.isBusyChromeGuardActive()
 			if busyGuard {
-				self.writeBusyQaBreadcrumb("cancel-pending-suspend-keep-bg:\(reason)")
 			} else {
 				self.endIdentityBackgroundTask()
 				self.endBusyChromeBackgroundTask(reason: "cancel-pending-\(reason)")
@@ -3165,7 +2941,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 		let work = DispatchWorkItem { [weak self] in
 			guard let self else { return }
 			self.pendingSoftReassertWorkItem = nil
-			self.writeBusyQaBreadcrumb("soft-reassert-deferred-fire:\(reason)")
 			self.softReassertStickyKeepingProtection(
 				reason: reason,
 				scheduleSuspendOnSuccess: scheduleSuspendOnSuccess,
@@ -3178,9 +2953,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 			delay,
 			forceReplaceEvenIfAlive ? "yes" : "no",
 			reason
-		)
-		writeBusyQaBreadcrumb(
-			"soft-reassert-deferred-arm:\(String(format: "%.2f", delay)):\(reason)"
 		)
 		DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
 	}
@@ -3200,7 +2972,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 	/// one light suspend only.
 	private func scheduleStickyHealProbes(reason: String) {
 		cancelStickyHealProbes(reason: "rearm-\(reason)")
-		// Cover QA wait after B (~8s) and late system CXEnd after openURL wake.
+		// Cover wait after B (~8s) and late system CXEnd after openURL wake.
 		let delays: [TimeInterval] = [0.35, 0.8, 1.5, 2.5, 4.0, 6.0, 8.5]
 		NSLog(
 			"[BeamioCallKit] sticky heal probes scheduled delays=%@ reason=%@",
@@ -3268,15 +3040,11 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 			// v67: this async used to force chromeSuspendConsumed=false and
 			// re-arm an 18s private suspend after busy cancel. That lands in
 			// the after-b window and drops the live Incoming banner (v66).
-			if self.debugSelfProbeSuspendHold
-				|| self.isBusyChromeGuardActive()
+			if self.isBusyChromeGuardActive()
 				|| self.chromeSuspendConsumed
 			{
 				self.pendingChromeSuspendWorkItem?.cancel()
 				self.pendingChromeSuspendWorkItem = nil
-				self.writeBusyQaBreadcrumb(
-					"identity-timeout-blocked-v67:\(reason):hold=\(self.debugSelfProbeSuspendHold ? 1 : 0):guard=\(self.isBusyChromeGuardActive() ? 1 : 0):consumed=\(self.chromeSuspendConsumed ? 1 : 0):live=\(self.isStickyPrimaryStillLive() ? 1 : 0)"
-				)
 				return
 			}
 			self.chromeSuspendConsumed = false
@@ -3298,16 +3066,14 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 	private func noteVerifiedIdentityApplied(callId: String) {
 		DispatchQueue.main.async { [weak self] in
 			guard let self else { return }
-			if self.debugSelfProbeSuspendHold || self.isBusyChromeGuardActive() {
+			if self.isBusyChromeGuardActive() {
 				self.pendingChromeSuspendWorkItem?.cancel()
 				self.pendingChromeSuspendWorkItem = nil
-				self.writeBusyQaBreadcrumb("tag-suspend-blocked-v67:\(callId)")
 				return
 			}
 			// Busy second inbound may have cancelled chrome suspend — do not
 			// re-arm tag-applied private suspend (would thrash CallKit A).
 			guard !self.chromeSuspendConsumed else {
-				self.writeBusyQaBreadcrumb("tag-suspend-skip-consumed:\(callId)")
 				NSLog(
 					"[BeamioCallKit] tag applied — skip suspend (already consumed) callId=%@",
 					callId
@@ -3330,12 +3096,9 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 	func noteIdentityResolveFinished(callId: String, appliedTag: Bool) {
 		DispatchQueue.main.async { [weak self] in
 			guard let self else { return }
-			if self.debugSelfProbeSuspendHold || self.isBusyChromeGuardActive() || self.chromeSuspendConsumed {
+			if self.isBusyChromeGuardActive() || self.chromeSuspendConsumed {
 				self.pendingChromeSuspendWorkItem?.cancel()
 				self.pendingChromeSuspendWorkItem = nil
-				self.writeBusyQaBreadcrumb(
-					"resolve-suspend-blocked-v67:\(callId):tag=\(appliedTag ? 1 : 0):hold=\(self.debugSelfProbeSuspendHold ? 1 : 0):consumed=\(self.chromeSuspendConsumed ? 1 : 0)"
-				)
 				return
 			}
 			if appliedTag {
@@ -3364,9 +3127,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 
 	private func endIdentityBackgroundTask() {
 		guard identityBackgroundTask != .invalid else { return }
-		writeBusyQaBreadcrumb(
-			"identity-bg-end:state=\(UIApplication.shared.applicationState.rawValue):hold=\(debugSelfProbeSuspendHold ? 1 : 0)"
-		)
 		UIApplication.shared.endBackgroundTask(identityBackgroundTask)
 		identityBackgroundTask = .invalid
 	}
@@ -3378,97 +3138,20 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 	private func suspendForFullCallKitChrome(reason: String) {
 		DispatchQueue.main.async { [weak self] in
 			guard let self else { return }
-			if self.debugSelfProbeSuspendHold {
-				self.writeBusyQaBreadcrumb("suspend-held-self-probe:\(reason)")
-				NSLog("[BeamioCallKit] suspend held for self-probe reason=%@", reason)
-				return
-			}
 			// v88: Accept → in-call must not be private-suspended by late
 			// tag-applied / resolve-done / identity-timeout (those bypass
 			// forceSuspendToKeepLiveCallChrome and collapsed the shell UI).
 			if self.hasAnsweredLiveCall() {
-				self.writeBusyQaBreadcrumb("suspend-skip-answered:\(reason)")
 				NSLog("[BeamioCallKit] suspend skipped answered (v88) reason=%@", reason)
 				return
 			}
 			guard !self.chromeSuspendConsumed else {
-				self.writeBusyQaBreadcrumb("suspend-skip-consumed:\(reason)")
 				NSLog("[BeamioCallKit] suspend skipped (already) reason=%@", reason)
 				return
 			}
 			self.chromeSuspendConsumed = true
 			self.performChromeSuspendNow(reason: reason)
 		}
-	}
-
-	/// Debug-only. Arms a RunLoop timer (not `asyncAfter` — that froze after
-	/// private suspend in v62) and calls the PWA busy path in-process.
-	func armDebugSelfProbePwa(primaryCallId: String) {
-		assert(Thread.isMainThread)
-		debugSelfProbeSuspendHold = true
-		writeBusyQaBreadcrumb("self-probe-armed:\(primaryCallId)")
-		if debugSelfProbeBgTask == .invalid {
-			debugSelfProbeBgTask = UIApplication.shared.beginBackgroundTask(withName: "BeamioDebugSelfProbe") { [weak self] in
-				self?.writeBusyQaBreadcrumb("self-probe-bg-expire")
-			}
-		}
-		for timer in debugSelfProbeTimers {
-			timer.invalidate()
-		}
-		debugSelfProbeTimers.removeAll()
-		// v68: v67 died inside the busy early-return while the observer stayed
-		// LIVE and no suspend/CXEnd ran. Split that body so one QA shows which
-		// step drops the banner. Delays are from arm (report-ok).
-		let stages: [(TimeInterval, String)] = [
-			(12, "crumb"),
-			(24, "paste"),
-			(36, "preserve"),
-			(48, "decline"),
-			(60, "emit"),
-		]
-		for (delay, name) in stages {
-			let timer = Timer(timeInterval: delay, repeats: false) { [weak self] _ in
-				self?.runDebugProbeStage(name)
-			}
-			RunLoop.main.add(timer, forMode: .common)
-			debugSelfProbeTimers.append(timer)
-		}
-	}
-
-	/// One isolated slice of the busy early-return. Does not call
-	/// `reportIncomingCallKit` (that bundled every slice in v65–v67).
-	private func runDebugProbeStage(_ stage: String) {
-		let live = hasLiveCallKitCall() ? 1 : 0
-		let state = UIApplication.shared.applicationState.rawValue
-		writeBusyQaBreadcrumb("probe-stage-v69-begin:\(stage):live=\(live):state=\(state)")
-		let stamp = Int(Date().timeIntervalSince1970)
-		let callId = "self-probe-b-\(stamp)"
-		let sessionId = "self-probe-s-\(stamp)"
-		switch stage {
-		case "crumb":
-			break
-		case "paste":
-			BeamioDeepLink.suppressPasteboardDeferredDeepLink(forSeconds: 30)
-		case "preserve":
-			armBusyChromeGuard(reason: "v68-preserve-\(callId)", seconds: 30)
-			cancelPendingChromeSuspend(reason: "v68-preserve")
-			preserveStickyChromeAfterBusySync(reason: "v68-preserve-\(callId)")
-		case "decline":
-			noteBusyDeclineProtectsChrome(callId: callId)
-			BeamioNativeVoiceSignaling.sendDecline(
-				callId: callId,
-				sessionId: sessionId,
-				reason: "busy",
-				protectStickyChrome: true
-			)
-		case "emit":
-			emitToWebWhenForeground("callRejected", callId: callId, sessionId: sessionId)
-		default:
-			break
-		}
-		writeBusyQaBreadcrumb(
-			"probe-stage-v69-end:\(stage):live=\(hasLiveCallKitCall() ? 1 : 0):state=\(UIApplication.shared.applicationState.rawValue):bg=\(debugSelfProbeBgTask != .invalid ? 1 : 0):hold=\(debugSelfProbeSuspendHold ? 1 : 0)"
-		)
 	}
 
 	/// While CallKit Incoming is on screen in the background, posting into
@@ -3478,19 +3161,15 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 		let state = UIApplication.shared.applicationState
 		if state == .active {
 			emitToWeb(action, callId: callId, sessionId: sessionId)
-			writeBusyQaBreadcrumb("emit-now:\(action):\(callId)")
 			return
 		}
 		deferredForegroundWebEmits.append((action, callId, sessionId))
-		writeBusyQaBreadcrumb("emit-deferred-bg:\(action):\(callId):state=\(state.rawValue)")
 	}
 
 	func noteBusyDeclineProtectsChrome(callId: String) {
-		writeBusyQaBreadcrumb("decline-no-new-bg-v66:\(callId)")
 	}
 
 	func noteBusyDeclineDeferredNoWebView(callId: String) {
-		writeBusyQaBreadcrumb("decline-deferred-no-webview-v69:\(callId)")
 	}
 
 	func flushDeferredForegroundWebEmits(reason: String) {
@@ -3500,7 +3179,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 		deferredForegroundWebEmits.removeAll()
 		for item in pending {
 			emitToWeb(item.action, callId: item.callId, sessionId: item.sessionId)
-			writeBusyQaBreadcrumb("emit-flush:\(reason):\(item.action):\(item.callId)")
 		}
 	}
 
@@ -3526,7 +3204,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 						"[BeamioCallKit] busy-chrome-rescue ALLOW sticky LIVE+presumedDead (v54) reason=%@",
 						reason
 					)
-					self.writeBusyQaBreadcrumb("rescue-allow-live-presumed-dead:\(reason)")
 					if UIApplication.shared.applicationState == .active {
 						self.cancelBusyChromeRescueWatchdog()
 						self.busyChromeRescueInFlight = false
@@ -3540,7 +3217,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 						"[BeamioCallKit] busy-chrome-rescue BLOCKED sticky LIVE absolute-noop (v44) reason=%@",
 						reason
 					)
-					self.writeBusyQaBreadcrumb("rescue-blocked-live-noop:\(reason)")
 					return
 				}
 			} else if self.hasLiveCallKitCall() {
@@ -3603,7 +3279,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 			let attempt = self.busyChromeRescueOpenAttempts
 			self.beginIdentityBackgroundTaskIfNeeded()
 			// v57: openURL → becomeActive can fire pasteboard deferred deep-link
-			// ("paste from Carol’s iMac"). Suppress until rescue settles.
+			// ("paste from a test iMac"). Suppress until rescue settles.
 			BeamioDeepLink.suppressPasteboardDeferredDeepLink(forSeconds: 8)
 			NSLog(
 				"[BeamioCallKit] busy-chrome-rescue openURL (activate) sticky=%@ attempt=%d reason=%@",
@@ -3611,7 +3287,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 				attempt,
 				reason
 			)
-			self.writeBusyQaBreadcrumb("rescue-openURL:\(reason):attempt=\(attempt)")
 			self.armBusyChromeRescueWatchdog(attempt: attempt, reason: reason)
 			UIApplication.shared.open(url, options: [:]) { [weak self] ok in
 				guard let self else { return }
@@ -3716,7 +3391,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 	/// **v35:** sticky LIVE never forceReplace (v34 killed A); refresh only.
 	/// **v36:** busy restore soft-reassert **never** `scheduleSuspendOnSuccess`
 	/// (v35 fromRescue→private-suspend killed freshly reported A' → after-b idle).
-	/// Banner comes from QA/user HOME after CallKit Incoming is live again.
+	/// Banner comes from user HOME after CallKit Incoming is live again.
 	func restoreStickyCallKitChrome(reason: String) {
 		DispatchQueue.main.async { [weak self] in
 			guard let self else { return }
@@ -3734,7 +3409,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 							"[BeamioCallKit] restore sticky chrome — LIVE+presumedDead → zombie-rescue (v54) reason=%@",
 							reason
 						)
-						self.writeBusyQaBreadcrumb("restore-live-presumed-dead-kick:\(reason)")
 						self.kickBusyZombieRescueIfNeeded(
 							reason: "restore-live-zombie-\(reason)"
 						)
@@ -3745,7 +3419,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 							"[BeamioCallKit] restore sticky chrome — LIVE+zombie-heal → kick reason=%@",
 							reason
 						)
-						self.writeBusyQaBreadcrumb("restore-live-heal-kick:\(reason)")
 						self.kickBusyZombieHealIfArmed(
 							reason: "restore-live-heal-\(reason)"
 						)
@@ -3755,7 +3428,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 						"[BeamioCallKit] restore sticky chrome — alive LEAVE-ALONE absolute-noop reason=%@",
 						reason
 					)
-					self.writeBusyQaBreadcrumb("restore-live-noop:\(reason)")
 					return
 				}
 				if self.hasLiveCallKitCall() {
@@ -3794,7 +3466,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 						"[BeamioCallKit] restore sticky chrome — soft-reassert dead sticky suspend=0 reason=%@",
 						reason
 					)
-					self.writeBusyQaBreadcrumb("restore-dead-no-suspend:\(reason)")
 					self.scheduleDeferredSoftReassert(
 						reason: "restore-\(reason)",
 						delay: 0.05,
@@ -3943,9 +3614,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 		guard let identity else {
 			NSLog("[BeamioCallKit] soft-reassert skip — no identity reason=%@", reason)
 			// v55: was NSLog-only → blind when kick fired with empty snap/callIds.
-			writeBusyQaBreadcrumb(
-				"soft-reassert-no-identity:\(reason):sticky=\(oldSticky?.uuidString ?? "-"):snap=\(stickyRingingSnapshot?.callId ?? "-")"
-			)
 			return
 		}
 		softReassertStickyKeepingProtection(
@@ -3985,9 +3653,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 				identity.callId,
 				reason
 			)
-			writeBusyQaBreadcrumb(
-				"soft-reassert-skip-remote-ended:\(identity.callId):\(reason)"
-			)
 			softReassertInFlight = false
 			stickyRingingSnapshot = nil
 			var tear = Set<UUID>()
@@ -3999,7 +3664,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 			}
 			for uuid in tear {
 				markIntentionallyEnding(uuid)
-				provider.reportCall(with: uuid, endedAt: Date(), reason: .remoteEnded)
+				reportHostEnded(uuid, reason: .remoteEnded)
 				callIds.removeValue(forKey: uuid)
 				answeredCallUUIDs.remove(uuid)
 				forgetOwnedIncoming(uuid: uuid)
@@ -4022,7 +3687,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 				"[BeamioCallKit] soft-reassert coalesce in-flight reason=%@",
 				reason
 			)
-			writeBusyQaBreadcrumb("soft-reassert-coalesce:\(identity.callId):\(reason)")
 			return
 		}
 		let stickyStillLive: Bool = {
@@ -4048,9 +3712,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 				oldSticky?.uuidString ?? "-",
 				reason
 			)
-			writeBusyQaBreadcrumb(
-				"soft-reassert-zombie-report-first:\(identity.callId):\(reason)"
-			)
 			// fall through — do NOT CXCallUpdate-only / PRE-END / busy-live SKIP
 		} else if isBusyChromeGuardActive(),
 		   stickyStillLive || isStickyPrimaryStillLive() {
@@ -4059,9 +3720,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 				oldSticky?.uuidString ?? "-",
 				forceReplaceEvenIfAlive ? "yes" : "no",
 				reason
-			)
-			writeBusyQaBreadcrumb(
-				"soft-reassert-skip-busy-live:\(identity.callId):force=\(forceReplaceEvenIfAlive):\(reason)"
 			)
 			return
 		}
@@ -4073,9 +3731,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 					oldSticky?.uuidString ?? "-",
 					reason
 				)
-				writeBusyQaBreadcrumb(
-					"soft-reassert-live-presumed-dead:\(identity.callId):\(reason)"
-				)
 				kickBusyZombieRescueIfNeeded(reason: "soft-reassert-live-\(reason)")
 				return
 			}
@@ -4083,9 +3738,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 				"[BeamioCallKit] soft-reassert skip — sticky still live uuid=%@ reason=%@ — schedule heal",
 				oldSticky?.uuidString ?? "-",
 				reason
-			)
-			writeBusyQaBreadcrumb(
-				"soft-reassert-skip-live:\(identity.callId):\(reason)"
 			)
 			// v29: never suspend while sticky live / busy-guard (after-b killer).
 			if scheduleSuspendOnSuccess,
@@ -4143,9 +3795,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 				return
 			}
 			softReassertAttempt += 1
-			writeBusyQaBreadcrumb(
-				"soft-reassert-defer-bg:\(identity.callId):state=\(appState.rawValue):attempt=\(softReassertAttempt):\(reason)"
-			)
 			softReassertInFlight = false
 			// v70: NEVER reset softReassertAttempt here — that erased the circuit
 			// breaker and let rescue/restore loop forever (attempt 86+).
@@ -4161,9 +3810,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 				identity.callId,
 				reason
 			)
-			writeBusyQaBreadcrumb(
-				"soft-reassert-bg-zombie-rescue-report:\(identity.callId):\(reason)"
-			)
 			beginBusyChromeBackgroundTaskIfNeeded(reason: "soft-bg-zombie-\(reason)")
 			beginIdentityBackgroundTaskIfNeeded()
 		}
@@ -4174,9 +3820,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 				appState.rawValue,
 				identity.callId,
 				reason
-			)
-			writeBusyQaBreadcrumb(
-				"soft-reassert-ring-keepalive-defer-bg:\(identity.callId):state=\(appState.rawValue)"
 			)
 			softReassertInFlight = false
 			scheduleBusyChromeDeadProbes(reason: "ring-keepalive-bg-\(reason)")
@@ -4197,9 +3840,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 				identity.callId,
 				reason
 			)
-			writeBusyQaBreadcrumb(
-				"soft-reassert-live-leave-alone:\(identity.callId):ok=\(revived ? "yes" : "no"):state=\(appState.rawValue):\(reason)"
-			)
 			// Leave-alone used to freeze opaque "Beamio" forever. If identity
 			// already has a verified @BeamioTag (or chrome still opaque while
 			// displayHandle is a tag), paint CallKit without a second report.
@@ -4218,9 +3858,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 					sessionId: identity.sessionId,
 					tag: tag,
 					shortAddress: ""
-				)
-				writeBusyQaBreadcrumb(
-					"soft-reassert-leave-alone-tag-heal:\(tag):\(identity.callId)"
 				)
 			}
 			return
@@ -4274,9 +3911,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 			attempt,
 			reason
 		)
-		writeBusyQaBreadcrumb(
-			"soft-reassert-report-start:\(callId):attempt=\(attempt):force=\(forceReplaceEvenIfAlive):\(reason)"
-		)
 
 		func finishFail(_ msg: String) {
 			self.softReassertInFlight = false
@@ -4285,9 +3919,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 				msg,
 				attempt,
 				reason
-			)
-			self.writeBusyQaBreadcrumb(
-				"soft-reassert-fail:\(attempt):\(msg):\(reason)"
 			)
 			// v40/v57: zombie-heal/rescue LIVE + report fail → CXCallUpdate
 			// fallback only (never PRE-END). Then still allow retry/chrome-rescue.
@@ -4302,9 +3933,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 					"[BeamioCallKit] soft-reassert FAIL LIVE zombie → CXCallUpdate revive=%@ attempt=%d",
 					revived ? "yes" : "no",
 					attempt
-				)
-				self.writeBusyQaBreadcrumb(
-					"soft-fail-live-revive:\(attempt):ok=\(revived ? "yes" : "no"):\(reason)"
 				)
 				// v57: still fall through to retry/chrome-rescue — Update alone
 				// was insufficient in v56 (ok=true, chrome still gone).
@@ -4330,7 +3958,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 						attempt,
 						reason
 					)
-					self.writeBusyQaBreadcrumb("soft-reassert-fail-chrome-rescue:\(attempt):\(reason)")
 					self.requestBusyChromeRescue(reason: "reassert-bg-\(reason)")
 				}
 				return
@@ -4340,7 +3967,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 				"[BeamioCallKit] soft-reassert FAIL exhausted — chrome-rescue if DEAD reason=%@",
 				reason
 			)
-			self.writeBusyQaBreadcrumb("soft-reassert-fail-exhausted:\(reason)")
 			self.requestBusyChromeRescue(reason: "reassert-exhausted-\(reason)")
 			self.scheduleBusyDeadChromeRescueFallbacks(reason: "reassert-exhausted-\(reason)")
 			self.scheduleBusyActiveRestorePoll(reason: "reassert-exhausted-\(reason)")
@@ -4358,9 +3984,9 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 			self.clearBusyChromePresumedDead(reason: "soft-reassert-ok-\(reason)")
 			self.cancelBusyPresumedDeadChromeRescue()
 			// v36: keep busy-guard ~8s so becameActive / openURL cannot
-			// force-suspend the freshly reported sticky. Banner = user/QA HOME.
+			// force-suspend the freshly reported sticky. Banner = user HOME.
 			// v42: after busy-live soft-reassert, pulse busy-resuspend so Home
-			// banner appears without requiring QA HOME (Call B --no-activate).
+			// banner appears without requiring HOME foreground (Call B --no-activate).
 			self.armBusyChromeGuard(reason: "soft-reassert-ok-\(reason)", seconds: 30)
 			NSLog(
 				"[BeamioCallKit] soft-reassert OK callId=%@ uuid=%@ endedOld=%@ scheduleSuspend=%@ (v42 busy-resuspend)",
@@ -4368,9 +3994,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 				newUuid.uuidString,
 				endedOld ?? "-",
 				scheduleSuspendOnSuccess ? "requested-ignored" : "0"
-			)
-			self.writeBusyQaBreadcrumb(
-				"soft-reassert-ok:\(callId):uuid=\(newUuid.uuidString):suspendIgnored=\(scheduleSuspendOnSuccess)"
 			)
 			// v51: ring-keepalive just re-reported Incoming — never forceSuspend
 			// (v49 ACTIVE forceSuspend killed A; reason may still contain "busy").
@@ -4382,7 +4005,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 					"[BeamioCallKit] soft-reassert OK zombie/keepalive — NO resuspend reason=%@",
 					reason
 				)
-				self.writeBusyQaBreadcrumb("soft-reassert-ok-no-resuspend:\(reason)")
 			} else if self.isBusyZombieHealReason(reason) || reason.contains("busy") {
 				self.scheduleBusyChromeResuspend(reason: "after-soft-ok-\(reason)")
 			} else if scheduleSuspendOnSuccess {
@@ -4420,9 +4042,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 					old.uuidString,
 					newUuid.uuidString
 				)
-				self.writeBusyQaBreadcrumb(
-					"soft-reassert-skip-end-old-busy-live:\(callId):old=\(old.uuidString)"
-				)
 				self.adoptStickyPrimary(uuid: newUuid, callId: callId)
 				self.rememberOwnedIncoming(uuid: newUuid, callId: callId)
 				markSoftReassertSuccess(endedOld: "skipped-busy-live")
@@ -4439,14 +4058,11 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 					newUuid.uuidString,
 					reason
 				)
-				self.writeBusyQaBreadcrumb(
-					"soft-reassert-end-old:\(callId):old=\(old.uuidString):\(reason)"
-				)
 			}
 			self.markIntentionallyEnding(old)
 			// reportCall tears SpringBoard chrome immediately; CXEnd alone can leave
 			// Incoming visible after callIds.remove while browser Cancel races in.
-			self.provider.reportCall(with: old, endedAt: Date(), reason: .remoteEnded)
+			self.reportHostEnded(old, reason: .remoteEnded)
 			self.forgetOwnedIncoming(uuid: old)
 			let end = CXEndCallAction(call: old)
 			let tx = CXTransaction(action: end)
@@ -4483,30 +4099,24 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 		/// Apple never invoked the completion (breadcrumb stop at report-start)
 		/// → after-b Home idle.
 		func reportNewIncomingAPrime(afterEndingOld: String?) {
-			self.writeBusyQaBreadcrumb(
-				"soft-reassert-report-invoke:\(callId):afterEnd=\(afterEndingOld ?? "-"):\(reason)"
-			)
 			var reportFinished = false
 			let finishReportOnce: (Error?) -> Void = { error in
 				guard !reportFinished else { return }
 				reportFinished = true
 				if let error {
 					self.callIds.removeValue(forKey: newUuid)
-					self.writeBusyQaBreadcrumb(
-						"soft-reassert-report-completion-err:\(callId):\(error.localizedDescription):\(reason)"
-					)
-					finishFail(error.localizedDescription)
+					BeamioCallKeyVerdictClose.forgetPendingVerdict(callId: callId, sessionId: sessionId)
+						finishFail(error.localizedDescription)
 					return
 				}
-				// Cancel arrived while report was in flight — tear A' and any
+				// A' reported successfully: mark the call as held by CallKit (the kept non-pass verdict is closed below, when the call stands).
+					BeamioCallKeyVerdictClose.markReported(callId: callId, sessionId: sessionId)
+					// Cancel arrived while report was in flight — tear A' and any
 				// orphan owned UUIDs for this callId (old A may already be off map).
 				if BeamioNativeVoiceSignaling.wasRemoteEnded(
 					callId: callId,
 					sessionId: sessionId
 				) {
-					self.writeBusyQaBreadcrumb(
-						"soft-reassert-abort-remote-ended:\(callId):uuid=\(newUuid.uuidString):\(reason)"
-					)
 					var tear = Set<UUID>([newUuid])
 					if let sticky = self.stickyPrimaryUUID { tear.insert(sticky) }
 					if let last = self.lastReportedUUID { tear.insert(last) }
@@ -4515,11 +4125,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 					}
 					for uuid in tear {
 						self.markIntentionallyEnding(uuid)
-						self.provider.reportCall(
-							with: uuid,
-							endedAt: Date(),
-							reason: .remoteEnded
-						)
+						self.reportHostEnded(uuid, reason: .remoteEnded)
 						self.callIds.removeValue(forKey: uuid)
 						self.answeredCallUUIDs.remove(uuid)
 						self.forgetOwnedIncoming(uuid: uuid)
@@ -4541,10 +4147,9 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 					self.softReassertInFlight = false
 					return
 				}
-				self.writeBusyQaBreadcrumb(
-					"soft-reassert-report-completion-ok:\(callId):uuid=\(newUuid.uuidString):\(reason)"
-				)
-				let title = identity.chromeTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+				// A non-pass verdict kept before CallKit held this call is closed now that the report succeeded.
+					DispatchQueue.main.async { BeamioCallKeyVerdictClose.closePendingIfJudged(callId: callId, sessionId: sessionId) }
+					let title = identity.chromeTitle.trimmingCharacters(in: .whitespacesAndNewlines)
 				if !title.isEmpty, title != "Beamio" {
 					self.provider.reportCall(
 						with: newUuid,
@@ -4585,9 +4190,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 				self.isBusyZombieRescueReason(reason) ? 8.0 : 3.0
 			DispatchQueue.main.asyncAfter(deadline: .now() + reportTimeoutSec) {
 				guard !reportFinished else { return }
-				self.writeBusyQaBreadcrumb(
-					"soft-reassert-report-timeout:\(callId):uuid=\(newUuid.uuidString):\(reason)"
-				)
 				finishReportOnce(
 					NSError(
 						domain: "BeamioCallKit",
@@ -4602,9 +4204,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 
 		func endStickyOldThenReport() {
 			guard let old = oldSticky else {
-				self.writeBusyQaBreadcrumb(
-					"soft-reassert-pre-end-skip-no-old:\(callId):\(reason)"
-				)
 				reportNewIncomingAPrime(afterEndingOld: nil)
 				return
 			}
@@ -4612,9 +4211,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 				$0.uuid == old && !$0.hasEnded
 			}
 			guard oldStillLive else {
-				self.writeBusyQaBreadcrumb(
-					"soft-reassert-pre-end-already-dead:\(callId):old=\(old.uuidString):\(reason)"
-				)
 				self.clearStickyPrimary(uuid: old)
 				self.callIds.removeValue(forKey: old)
 				self.forgetOwnedIncoming(uuid: old)
@@ -4627,9 +4223,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 				newUuid.uuidString,
 				reason
 			)
-			self.writeBusyQaBreadcrumb(
-				"soft-reassert-pre-end-start:\(callId):old=\(old.uuidString):\(reason)"
-			)
 			self.markIntentionallyEnding(old)
 			var endFinished = false
 			let finishEndOnce: () -> Void = {
@@ -4640,9 +4233,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 				self.answeredCallUUIDs.remove(old)
 				self.intentionallyEndingUUIDs.remove(old)
 				self.forgetOwnedIncoming(uuid: old)
-				self.writeBusyQaBreadcrumb(
-					"soft-reassert-pre-end-done:\(callId):old=\(old.uuidString):\(reason)"
-				)
 				reportNewIncomingAPrime(afterEndingOld: old.uuidString)
 			}
 			let end = CXEndCallAction(call: old)
@@ -4652,16 +4242,12 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 						"[BeamioCallKit] soft-reassert pre-end CXEnd err=%@ — reportCall fallback",
 						endErr.localizedDescription
 					)
-					self.provider.reportCall(
-						with: old,
-						endedAt: Date(),
-						reason: .failed
-					)
+					self.reportHostEnded(old, reason: .failed)
 				}
 				finishEndOnce()
 			}
 			// Also tear chrome immediately (same as endZombie).
-			self.provider.reportCall(with: old, endedAt: Date(), reason: .remoteEnded)
+			self.reportHostEnded(old, reason: .remoteEnded)
 			DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { finishEndOnce() }
 		}
 
@@ -4670,9 +4256,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 			endStickyOldThenReport()
 		} else if isBusyRingKeepaliveReason(reason) {
 			// v53: ring-keepalive must not PRE-END; treat as leave-alone fail-closed.
-			writeBusyQaBreadcrumb(
-				"soft-reassert-ring-keepalive-aborted-no-pre-end:\(identity.callId):\(reason)"
-			)
 			softReassertInFlight = false
 			return
 		} else if zombieRescueLive {
@@ -4682,9 +4265,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 			// fired in BG. Keep presumedDead until A' succeeds.
 			func tearZombieStickyThenReportAPrime() {
 				guard let old = oldSticky else {
-					self.writeBusyQaBreadcrumb(
-						"soft-reassert-zombie-tear-no-old:\(callId):\(reason)"
-					)
 					reportNewIncomingAPrime(afterEndingOld: nil)
 					return
 				}
@@ -4694,18 +4274,11 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 					newUuid.uuidString,
 					reason
 				)
-				self.writeBusyQaBreadcrumb(
-					"soft-reassert-zombie-tear:\(callId):old=\(old.uuidString):\(reason)"
-				)
 				self.beginBusyChromeBackgroundTaskIfNeeded(
 					reason: "zombie-tear-report-\(callId)"
 				)
 				self.markIntentionallyEnding(old)
-				self.provider.reportCall(
-					with: old,
-					endedAt: Date(),
-					reason: .remoteEnded
-				)
+				self.reportHostEnded(old, reason: .remoteEnded)
 				self.clearStickyPrimary(uuid: old, keepPresumedDead: true)
 				self.callIds.removeValue(forKey: old)
 				self.answeredCallUUIDs.remove(old)
@@ -4715,9 +4288,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 					self?.intentionallyEndingUUIDs.remove(old)
 				}
 				self.busyTearWaitReportInFlight = true
-				self.writeBusyQaBreadcrumb(
-					"soft-reassert-zombie-tear-wait-ended:\(callId):old=\(old.uuidString):\(reason)"
-				)
 				// Spin main RunLoop ≤1.5s so CXCallObserver can mark ended
 				// without hanging forever on dual-LIVE report (v58/v60).
 				let waitDeadline = Date().addingTimeInterval(1.5)
@@ -4731,13 +4301,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 						before: Date().addingTimeInterval(0.05)
 					)
 				}
-				let stillLiveAfterWait = self.controller.callObserver.calls.contains {
-					$0.uuid == old && !$0.hasEnded
-				}
 				self.busyTearWaitReportInFlight = false
-				self.writeBusyQaBreadcrumb(
-					"soft-reassert-zombie-wait-ended-done:live=\(stillLiveAfterWait ? "yes" : "no"):\(callId):old=\(old.uuidString):\(reason)"
-				)
 				reportNewIncomingAPrime(afterEndingOld: old.uuidString)
 			}
 			tearZombieStickyThenReportAPrime()
@@ -4769,7 +4333,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 					"[BeamioCallKit] refresh SKIP busy-guard+LIVE reason=%@",
 					reason
 				)
-				self.writeBusyQaBreadcrumb("refresh-skip-busy-live:\(reason)")
 				return
 			}
 			// v87: never CXCallUpdate a connected/answered call — races in-call
@@ -4779,7 +4342,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 					"[BeamioCallKit] refresh SKIP answered (v87) reason=%@",
 					reason
 				)
-				self.writeBusyQaBreadcrumb("refresh-skip-answered:\(reason)")
 				return
 			}
 			var refreshed = 0
@@ -4829,7 +4391,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 					"[BeamioCallKit] force-suspend LEAVE-ALONE answered (v87) reason=%@",
 					reason
 				)
-				self.writeBusyQaBreadcrumb("force-suspend-leave-alone-answered:\(reason)")
 				return
 			}
 			if self.isStickyPrimaryStillLive() {
@@ -4837,7 +4398,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 					"[BeamioCallKit] force-suspend LEAVE-ALONE sticky LIVE (v50) reason=%@",
 					reason
 				)
-				self.writeBusyQaBreadcrumb("force-suspend-leave-alone-live:\(reason)")
 				return
 			}
 			if self.isBusyChromeGuardActive() {
@@ -4845,7 +4405,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 					"[BeamioCallKit] force-suspend LEAVE-ALONE busy-guard (v50) reason=%@",
 					reason
 				)
-				self.writeBusyQaBreadcrumb("force-suspend-leave-alone-busy:\(reason)")
 				return
 			}
 			guard self.hasLiveCallKitCall() else {
@@ -4886,9 +4445,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 		// v88: answered / shell in-call — never private-suspend (Accept flash /
 		// green-bar re-collapse). tag-applied path hits here directly.
 		if hasAnsweredLiveCall() {
-			writeBusyQaBreadcrumb(
-				"suspend-perform-leave-alone-answered:\(reason):state=\(state.rawValue):attempt=\(attempt)"
-			)
 			NSLog(
 				"[BeamioCallKit] suspend-perform LEAVE-ALONE answered (v88) reason=%@",
 				reason
@@ -4899,9 +4455,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 		// out). Suspending now only sends the user to the home screen while
 		// they are using Beamio.
 		if !hasLiveCallKitCall() {
-			writeBusyQaBreadcrumb(
-				"suspend-perform-skip-no-call:\(reason):state=\(state.rawValue):attempt=\(attempt)"
-			)
 			NSLog(
 				"[BeamioCallKit] suspend-perform SKIP — no live CallKit call reason=%@",
 				reason
@@ -4914,15 +4467,10 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 		// v67: sticky Incoming + busy / self-probe must not end the identity
 		// background task or call private suspend. Those drop the banner
 		// while CXCallObserver still reports the call as live.
-		if debugSelfProbeSuspendHold
-			|| (isBusyChromeGuardActive() && isStickyPrimaryStillLive() && !allowBusyResuspend)
+		if (isBusyChromeGuardActive() && isStickyPrimaryStillLive() && !allowBusyResuspend)
 		{
-			writeBusyQaBreadcrumb(
-				"suspend-perform-blocked-v67:\(reason):state=\(state.rawValue):attempt=\(attempt):hold=\(debugSelfProbeSuspendHold ? 1 : 0)"
-			)
 			return
 		}
-		writeBusyQaBreadcrumb("suspend-perform:\(reason):state=\(state.rawValue):attempt=\(attempt)")
 		// v25: soft-reassert may still be awaiting reportNewIncomingCall from
 		// background — do not tear down its identity bg-task mid-flight.
 		// v47: under busy-guard, keep identity BG so delayed resuspend / dead-
@@ -4950,9 +4498,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 		if state == .background,
 			hasLiveCallKitCall() || isStickyPrimaryStillLive()
 		{
-			writeBusyQaBreadcrumb(
-				"suspend-already-bg-ok:\(reason):state=\(state.rawValue):attempt=\(attempt)"
-			)
 			NSLog(
 				"[BeamioCallKit] suspend already-bg OK (v82) reason=%@ — keep live CallKit",
 				reason
@@ -4962,16 +4507,10 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 		// .inactive (or bg with no live call) during openURL transition — retry briefly.
 		guard attempt < 10 else {
 			NSLog("[BeamioCallKit] suspend GIVE UP reason=%@ state=%d", reason, state.rawValue)
-			writeBusyQaBreadcrumb(
-				"busy-resuspend-give-up:state=\(state.rawValue):attempt=\(attempt):\(reason)"
-			)
 			// v82: never tear a LIVE sticky Incoming just because private suspend
 			// failed (another app stays FG → Beamio stays .background). Only tear
 			// orphan / invisible sticky that would busy-block the next dial.
 			if isStickyPrimaryStillLive() || hasLiveCallKitCall() {
-				writeBusyQaBreadcrumb(
-					"busy-resuspend-give-up-keep-live:state=\(state.rawValue):attempt=\(attempt):\(reason)"
-				)
 				return
 			}
 			if let sticky = stickyPrimaryUUID {
@@ -4992,9 +4531,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 				self.hasLiveCallKitCall()
 				|| (allowBusyResuspend && self.isStickyPrimaryStillLive())
 			guard stillOk else {
-				self.writeBusyQaBreadcrumb(
-					"busy-resuspend-retry-skip-dead:attempt=\(attempt):\(reason)"
-				)
 				return
 			}
 			self.performChromeSuspendNow(reason: reason, attempt: attempt + 1)
@@ -5005,8 +4541,14 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 		// B35: fresh UUID + opaque "Beamio" (ignore peer/tag from bridge).
 		let uuid = UUID()
 		let display = Self.callKitDisplayLabel(handle)
+		// Booked before endZombieCalls: until the CallKit request completes, the outgoing dial counts as busy.
+		startingOutgoingUUIDs[uuid] = CFAbsoluteTimeGetCurrent()
 		endZombieCalls(except: uuid) { [weak self] in
 			guard let self else { return }
+			guard !VoiceV4HostCall.hasEnded(callId: callId, sessionId: sessionId) else {
+				self.startingOutgoingUUIDs.removeValue(forKey: uuid)
+				return
+			}
 			self.callIds[uuid] = CallIdentity(
 				callId: callId,
 				sessionId: sessionId,
@@ -5015,25 +4557,23 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 				isOutgoing: true
 			)
 			self.rememberOwnedIncoming(uuid: uuid, callId: callId)
+			self.publishBusySnapshotNow()
 			// Same short display for CXStartCallAction handle — never follow with a
 			// reportCall(updated:) that swaps EOA↔@tag (that collapses bottom chrome).
 			let action = CXStartCallAction(call: uuid, handle: CXHandle(type: .generic, value: display))
 			action.isVideo = false
-			BeamioCallTiming.mark("callkit-request")
-			BeamioQALog.write(
-				"callkit start request callId=\(callId.prefix(8)) appState=\(BeamioNativeVoiceSignaling.appStateLabel())"
-			)
 			self.controller.request(CXTransaction(action: action)) { [weak self] error in
-				BeamioCallTiming.mark("callkit-request-done", error == nil ? "ok" : "error")
-				let code = (error as NSError?)?.code ?? 0
-				BeamioQALog.write(
-					"callkit start \(error == nil ? "ok" : "failed code=\(code)") callId=\(callId.prefix(8)) appState=\(BeamioNativeVoiceSignaling.appStateLabel())"
-				)
+				self?.startingOutgoingUUIDs.removeValue(forKey: uuid)
+					let code = (error as NSError?)?.code ?? 0
 				if error != nil {
 					self?.callIds.removeValue(forKey: uuid)
 					// Our dial without a system call: it cannot keep running on a
 					// locked or backgrounded phone, so end it and tell the callee.
 					DispatchQueue.main.async {
+						if VoiceV4HostCall.shared.owns(callId: callId, sessionId: sessionId) {
+							VoiceV4HostCall.shared.systemEnded(callId: callId, sessionId: sessionId)
+							return
+						}
 						BeamioNativeVoiceSignaling.dialerStartFailed(callId: callId, reason: "callkit-\(code)")
 					}
 				}
@@ -5241,9 +4781,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 					wasAnswered ? "yes" : "no",
 					inCallLive ? "yes" : "no"
 				)
-				BeamioNativeVoiceSignaling.qaTrail(
-					"end tear InCall reason=\(reason) callId=\(endCallId.prefix(8))"
-				)
 				// Prefer the normal callEnded path (hangup uplink when local, skip when
 				// remoteEnded already marked). Always force-close InCall afterward —
 				// callId may be PushKit alias vs offer callId.
@@ -5285,9 +4822,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 					pushAlias,
 					lastReportedUUID?.uuidString ?? "-"
 				)
-				BeamioNativeVoiceSignaling.qaTrail(
-					"end skip — no uuid callId=\(cid.prefix(8)) last=\(pushAlias.prefix(8))"
-				)
 			}
 			// Drop owned tracking for this cancel so soft-reassert cannot revive.
 			let dropCid = cid.isEmpty ? pushAlias : cid
@@ -5308,12 +4842,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 			stickyPrimaryUUID?.uuidString ?? "-",
 			wasAnswered ? "yes" : "no"
 		)
-		writeBusyQaBreadcrumb(
-			"end-remote:\(cid.isEmpty ? "-" : cid):sid=\(sid.isEmpty ? "-" : sid):n=\(uuids.count):answered=\(wasAnswered ? "1" : "0")"
-		)
-		BeamioNativeVoiceSignaling.qaTrail(
-			"end remote callId=\(cid.prefix(8)) n=\(uuids.count) answered=\(wasAnswered) sticky=\(stickyPrimaryUUID?.uuidString.prefix(8) ?? "-")"
-		)
 
 		tearDownShellInCall(reason: "with-uuid")
 
@@ -5329,7 +4857,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 			markIntentionallyEnding(uuid)
 			// Prefer provider.reportCall(endedAt:) — CXEnd while busy/openURL often races
 			// with soft-reassert and leaves chrome ringing. reportCall tears immediately.
-			provider.reportCall(with: uuid, endedAt: Date(), reason: .remoteEnded)
+			reportHostEnded(uuid, reason: .remoteEnded)
 			callIds.removeValue(forKey: uuid)
 			answeredCallUUIDs.remove(uuid)
 			forgetOwnedIncoming(uuid: uuid)
@@ -5351,102 +4879,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 		sweepStaleCallAlerts(reason: "end-remote")
 	}
 
-	/// Device QA: programmatically Answer the ringing CallKit call
-	/// (`beamio://debug-answer`).
-	///
-	/// - `stay == false` (default): suspend first, Answer while backgrounded,
-	///   then re-suspend — CallKit Speaker/Mute/End chrome screenshots.
-	/// - `stay == true` (`?stay=1`): Answer only, **no** private suspend —
-	///   mirrors user Accept on CallKit. Use this to verify Accept → in-call
-	///   UI stays (v87/v88 leave-alone gates). Do **not** use default mode to
-	///   claim Accept-stay PASS (re-suspend deliberately collapses the shell).
-	func answer(callId: String, sessionId: String = "", stay: Bool = false) {
-		// ONLY answer UUIDs we reported this process (opaque "Beamio" handle).
-		// Never answer orphan CXCallObserver UUIDs — install-over leftovers often
-		// keep EOA/@tag dual identity; Answering them piles Speaker/Mute/End left.
-		let resolvedCallId = callId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-			? lastReportedCallId
-			: callId.trimmingCharacters(in: .whitespacesAndNewlines)
-		let uuid: UUID?
-		if let mapped = callIds.first(where: {
-			matches($0.value, callId: resolvedCallId, sessionId: sessionId)
-		})?.key {
-			uuid = mapped
-		} else if let ownedRinging = callIds.first(where: { entry in
-			controller.callObserver.calls.contains {
-				$0.uuid == entry.key && !$0.hasEnded && !$0.hasConnected && !$0.isOutgoing
-			}
-		})?.key {
-			uuid = ownedRinging
-			NSLog(
-				"[BeamioCallKit] answer via owned ringing uuid=%@ callId=%@",
-				ownedRinging.uuidString,
-				resolvedCallId
-			)
-		} else {
-			// End any system orphans so the next debug-incoming is clean.
-			endZombieCalls(except: nil)
-			NSLog(
-				"[BeamioCallKit] answer skip — no owned ringing callId=%@ sessionId=%@ last=%@ (zombies cleared)",
-				callId,
-				sessionId,
-				lastReportedCallId
-			)
-			uuid = nil
-		}
-		guard let uuid else { return }
-		if answeredCallUUIDs.contains(uuid) {
-			NSLog("[BeamioCallKit] answer skip — already answered uuid=%@", uuid.uuidString)
-			return
-		}
-		guard callIds[uuid] != nil else {
-			NSLog("[BeamioCallKit] answer REFUSE — unknown uuid=%@", uuid.uuidString)
-			return
-		}
-		NSLog(
-			"[BeamioCallKit] answer request callId=%@ uuid=%@ stay=%@",
-			resolvedCallId,
-			uuid.uuidString,
-			stay ? "1" : "0"
-		)
-		if stay {
-			// Accept-stay QA: same path as user tapping Accept — CXAnswer only.
-			DispatchQueue.main.async { [weak self] in
-				guard let self else { return }
-				guard !self.answeredCallUUIDs.contains(uuid) else { return }
-				self.controller.request(CXTransaction(action: CXAnswerCallAction(call: uuid))) { error in
-					if let error {
-						NSLog("[BeamioCallKit] answer-stay request FAILED %@", error.localizedDescription)
-					} else {
-						NSLog("[BeamioCallKit] answer-stay request OK — no private suspend (v89)")
-						self.writeBusyQaBreadcrumb("answer-stay-ok:\(resolvedCallId)")
-					}
-				}
-			}
-			return
-		}
-		DispatchQueue.main.async {
-			beamioPerformPrivateAppSuspend()
-			NSLog("[BeamioCallKit] suspend before answer for CallKit chrome")
-		}
-		DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) { [weak self] in
-			guard let self else { return }
-			guard !self.answeredCallUUIDs.contains(uuid) else { return }
-			self.controller.request(CXTransaction(action: CXAnswerCallAction(call: uuid))) { error in
-				if let error {
-					NSLog("[BeamioCallKit] answer request FAILED %@", error.localizedDescription)
-				} else {
-					NSLog("[BeamioCallKit] answer request OK — stay suspended for full CallKit chrome")
-				}
-			}
-			// Re-suspend after Answer in case iOS briefly foregrounded the host.
-			DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-				beamioPerformPrivateAppSuspend()
-				NSLog("[BeamioCallKit] re-suspend after answer")
-			}
-		}
-	}
-
 	/// A reported, ringing call must keep its map entry, or Answer is refused
 	/// ("Call failed") and the end goes out as a decline. Main queue.
 	private func restoreIdentityIfDropped(uuid: UUID, identity: CallIdentity) {
@@ -5459,7 +4891,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 			endingThisUUID: intentionallyEndingUUIDs.contains(uuid)
 		) else { return }
 		callIds[uuid] = identity
-		writeBusyQaBreadcrumb("report-ok-remap:\(identity.callId):uuid=\(uuid.uuidString)")
 		NSLog(
 			"[BeamioCallKit] reported call had lost its map entry — restored callId=%@ uuid=%@",
 			identity.callId,
@@ -5500,14 +4931,12 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 	}
 
 	func providerDidReset(_ provider: CXProvider) {
+		VoiceV4HostCall.shared.systemReset()
 		let hadSticky = stickyPrimaryUUID != nil || stickyRingingSnapshot != nil
 		NSLog(
 			"[BeamioCallKit] providerDidReset — clearing %d call(s) sticky=%@",
 			callIds.count,
 			hadSticky ? "yes" : "no"
-		)
-		writeBusyQaBreadcrumb(
-			"provider-did-reset:calls=\(callIds.count):sticky=\(hadSticky ? "yes" : "no")"
 		)
 		callIds.removeAll()
 		answeredCallUUIDs.removeAll()
@@ -5525,21 +4954,54 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 	}
 
 	func provider(_ provider: CXProvider, perform action: CXAnswerCallAction) {
-		guard callIds[action.callUUID] != nil else {
+		answerVerifiedCall(action, waitUntil: Date().addingTimeInterval(10))
+	}
+
+	private func answerVerifiedCall(_ action: CXAnswerCallAction, waitUntil: Date) {
+		guard let identity = callIds[action.callUUID] else {
 			NSLog("[BeamioCallKit] Answer REFUSE unknown uuid=%@", action.callUUID.uuidString)
 			action.fail()
 			return
 		}
+		if VoiceV4HostCall.hasEnded(callId: identity.callId, sessionId: identity.sessionId) {
+			action.fail()
+			endV4(callId: identity.callId, sessionId: identity.sessionId)
+			return
+		}
+		if let identity = callIds[action.callUUID],
+		   VoiceV4HostCall.shared.owns(callId: identity.callId, sessionId: identity.sessionId) {
+			guard VoiceV4HostCall.shared.answered(callId: identity.callId, sessionId: identity.sessionId) else {
+				action.fail()
+				return
+			}
+			answeredCallUUIDs.insert(action.callUUID)
+			clearStickyRingingSnapshot(callId: identity.callId)
+			configureAudioSessionForCall()
+			BeamioInCallScreenModel.shared.begin(callId: identity.callId, sessionId: identity.sessionId,
+				tag: "", address: "")
+			action.fulfill()
+			return
+		}
+		if let identity = callIds[action.callUUID], !identity.isOutgoing,
+		   VoiceV4HostCall.mayAwaitColdOffer(callId: identity.callId, sessionId: identity.sessionId),
+		   BeamioNativeVoiceSignaling.cachedOffer(callId: identity.callId, sessionId: identity.sessionId)?.answerable != true {
+			if Date() >= waitUntil {
+				BeamioNativeVoiceSignaling.markStrictEnded(callId: identity.callId, sessionId: identity.sessionId)
+				action.fail()
+				endV4(callId: identity.callId, sessionId: identity.sessionId)
+			} else {
+				DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+					self?.answerVerifiedCall(action, waitUntil: waitUntil)
+				}
+			}
+			return
+		}
 		NSLog("[BeamioCallKit] Answer uuid=%@", action.callUUID.uuidString)
-		BeamioQALog.write(
-			"callkit answer callId=\(callIds[action.callUUID]?.callId.prefix(8) ?? "-") appState=\(UIApplication.shared.applicationState.rawValue)"
-		)
 		answeredCallUUIDs.insert(action.callUUID)
 		// Native bind: must succeed before any accept or
 		// authorization. A refused bind ends the call as cancelled: no entry, no signature.
 		if let boundCallId = callIds[action.callUUID]?.callId, !boundCallId.isEmpty {
 			if !BeamioNativeVoiceSignaling.bindAnsweredCall(callId: boundCallId) {
-				BeamioQALog.write("incoming bind refused callId=\(boundCallId.prefix(8)) cancelled")
 				action.fail()
 				return
 			}
@@ -5602,24 +5064,26 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 		} else {
 			DispatchQueue.main.sync(execute: beginBlock)
 		}
-		let answeredCallId = answeredIdentity?.callId ?? ""
-		writeBusyQaBreadcrumb(
-			"lock-answer-shell-begin:cxAnswer:uuid=\(action.callUUID.uuidString.prefix(8)):callId=\(answeredCallId.prefix(8)):appState=\(UIApplication.shared.applicationState.rawValue)"
-		)
 		// Do NOT reportCall(updated:) here — mid-Answer CXCallUpdate races the
 		// system connected-call layout. Do NOT emit callAnswered (the PWA must
 		// not run its own accept).
-		#if BEAMIO_QA_MEASURE
-		if BeamioQaMeasure.deferFulfill {
-			writeBusyQaBreadcrumb("qa-measure-defer-fulfill:uuid=\(action.callUUID.uuidString.prefix(8))")
-			return
-		}
-		writeBusyQaBreadcrumb("qa-measure-fulfill:uuid=\(action.callUUID.uuidString.prefix(8))")
-		#endif
 		action.fulfill()
 	}
 
 	func provider(_ provider: CXProvider, perform action: CXEndCallAction) {
+		if let identity = callIds[action.callUUID],
+		   VoiceV4HostCall.shared.owns(callId: identity.callId, sessionId: identity.sessionId) {
+			// Read the end's kind before removeV4Call clears the sets. A silent local end (page dismiss, endSystemCall)
+			// is not a user decline. A CallKit end at the system ring time is a timeout, which sends no reject.
+			let silentLocalEnd = silentDismissUUIDs.contains(action.callUUID)
+				|| intentionallyEndingUUIDs.contains(action.callUUID)
+			let ringSeconds = BeamioNativeVoiceSignaling.takeIncomingRingSeconds(callId: identity.callId) ?? 0
+			let userDeclined = VoiceV4RingEndClassifier.isUserDecline(silentLocalEnd: silentLocalEnd, ringSeconds: ringSeconds)
+			removeV4Call(action.callUUID, callId: identity.callId, sessionId: identity.sessionId)
+			VoiceV4HostCall.shared.systemEnded(callId: identity.callId, sessionId: identity.sessionId,
+				userDeclined: userDeclined, fulfill: action.fulfill)
+			return
+		}
 		// Silent local end (dismissIncomingSystemCall, v46 §52): no emit, no decline, no flush, no dedupe change.
 		if silentDismissUUIDs.remove(action.callUUID) != nil {
 			intentionallyEndingUUIDs.remove(action.callUUID)
@@ -5697,9 +5161,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 					"[BeamioCallKit] End SYSTEM sticky SKIP soft-reassert — remoteEnded callId=%@",
 					stickyIdentity.callId
 				)
-				writeBusyQaBreadcrumb(
-					"system-cxend-sticky-remote-ended:\(stickyIdentity.callId):uuid=\(uuid.uuidString)"
-				)
 				if pendingMediaStartUUID == uuid {
 					pendingMediaStartUUID = nil
 				}
@@ -5724,9 +5185,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 				wasBusyBefore ? "yes" : "no",
 				wasBusyBefore ? "soft-reassert deferred, no emit" : "natural clear + Decline"
 			)
-			writeBusyQaBreadcrumb(
-				"system-cxend-sticky:\(stickyIdentity.callId):uuid=\(uuid.uuidString):busy=\(wasBusyBefore ? "yes" : "no")"
-			)
 			if pendingMediaStartUUID == uuid {
 				pendingMediaStartUUID = nil
 			}
@@ -5737,9 +5195,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 			if !wasBusyBefore {
 				// User Decline or system timeout — clear sticky; emit Decline so
 				// shell sendDecline stops peer ring. Never soft-reassert / rescue.
-				writeBusyQaBreadcrumb(
-					"system-cxend-sticky-natural-clear:\(stickyIdentity.callId)"
-				)
 				abortSoftReassertStorm(
 					reason: "system-cxend-natural",
 					callId: stickyIdentity.callId
@@ -5757,9 +5212,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 			stickyPrimaryCallId = ""
 			armBusyChromeGuard(reason: "system-cxend", seconds: 30)
 			beginIdentityBackgroundTaskIfNeeded()
-			writeBusyQaBreadcrumb(
-				"system-cxend-sticky-busy-soft-reassert:\(stickyIdentity.callId)"
-			)
 			scheduleDeferredSoftReassert(
 				reason: "system-cxend-busy",
 				delay: 0.08,
@@ -5792,9 +5244,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 					"[BeamioCallKit] End SYSTEM snap-only SKIP soft-reassert — remoteEnded callId=%@",
 					snap.callId
 				)
-				writeBusyQaBreadcrumb(
-					"system-cxend-snap-remote-ended:\(snap.callId):uuid=\(uuid.uuidString)"
-				)
 				if pendingMediaStartUUID == uuid {
 					pendingMediaStartUUID = nil
 				}
@@ -5815,9 +5264,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 				snap.callId,
 				wasBusyBefore ? "yes" : "no"
 			)
-			writeBusyQaBreadcrumb(
-				"system-cxend-snap:\(snap.callId):uuid=\(uuid.uuidString):busy=\(wasBusyBefore ? "yes" : "no")"
-			)
 			if pendingMediaStartUUID == uuid {
 				pendingMediaStartUUID = nil
 			}
@@ -5825,9 +5271,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 			callIds.removeValue(forKey: uuid)
 			action.fulfill()
 			if !wasBusyBefore {
-				writeBusyQaBreadcrumb(
-					"system-cxend-snap-natural-clear:\(snap.callId)"
-				)
 				abortSoftReassertStorm(
 					reason: "system-cxend-snap-natural",
 					callId: snap.callId
@@ -5852,9 +5295,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 		} else {
 			bridgeAction = wasAnswered ? "callEnded" : "callRejected"
 		}
-		writeBusyQaBreadcrumb(
-			"cxend-normal:\(identity?.callId ?? "-"):uuid=\(uuid.uuidString):intentional=\(intentional ? "yes" : "no"):sticky=\(isSticky ? "yes" : "no"):answered=\(wasAnswered ? "yes" : "no"):→\(bridgeAction)"
-		)
 		NSLog(
 			"[BeamioCallKit] End uuid=%@ callId=%@ sessionId=%@ answered=%@ outgoing=%@ intentional=%@ sticky=%@ → %@",
 			uuid.uuidString,
@@ -5878,7 +5318,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 	}
 
 	func provider(_ provider: CXProvider, perform action: CXStartCallAction) {
-		BeamioCallTiming.mark("callkit-perform-start")
 		configureAudioSessionForCall()
 		provider.reportOutgoingCall(with: action.callUUID, startedConnectingAt: Date())
 		emit("callStarted", action.callUUID)
@@ -5890,6 +5329,10 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 		// microphone itself, so nothing changed when the system Mute button (lock
 		// screen, Dynamic Island) or the in-call screen was pressed.
 		BeamioNativeVoiceChannel.shared.setMuted(action.isMuted)
+		if let identity = callIds[action.callUUID],
+		   VoiceV4HostCall.shared.owns(callId: identity.callId, sessionId: identity.sessionId) {
+			VoiceV4HostCall.shared.mute(action.isMuted)
+		}
 		DispatchQueue.main.async {
 			BeamioInCallScreenModel.shared.syncMuted(action.isMuted)
 		}
@@ -5919,6 +5362,9 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 	/// v53: SYSTEM Ended sticky A under busy-guard → restoreStickyCallKitChrome
 	/// (DEAD only). Never ring-keepalive / PRE-END (v52 self-destruct).
 	func callObserver(_ callObserver: CXCallObserver, callChanged call: CXCall) {
+		// Before the ended-guard: a new or connected call must refresh the busy snapshot too.
+		scheduleBusyPublish()
+		if call.hasEnded { hostEndedUUIDs.remove(call.uuid) }
 		guard call.hasEnded else { return }
 		sweepStaleCallAlerts(reason: "call-ended")
 		// Again shortly after, for an alert that lands after the end. The task
@@ -5939,9 +5385,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 		let snap = stickyRingingSnapshot
 			?? callIds[uuid].flatMap { $0.isOutgoing ? nil : $0 }
 		guard let identity = snap, !identity.isOutgoing else {
-			writeBusyQaBreadcrumb(
-				"call-observer-sticky-ended-no-snap:\(uuid.uuidString)"
-			)
 			return
 		}
 
@@ -5949,9 +5392,6 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 			"[BeamioCallKit] CXCallObserver sticky Ended uuid=%@ callId=%@ — restoreSticky (v53)",
 			uuid.uuidString,
 			identity.callId
-		)
-		writeBusyQaBreadcrumb(
-			"call-observer-sticky-ended:\(identity.callId):uuid=\(uuid.uuidString)"
 		)
 		stickyRingingSnapshot = identity
 		callIds.removeValue(forKey: uuid)
@@ -5964,6 +5404,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 	}
 
 	func provider(_ provider: CXProvider, didActivate audioSession: AVAudioSession) {
+		VoiceV4HostCall.shared.audioActive(true)
 		// CallKit already activated this session at elevated priority.
 		// Do NOT call setActive(true) again — that races CallKit and can
 		// corrupt the system in-call control layout after Answer.
@@ -5984,15 +5425,12 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 		// After lock-screen Answer, re-assert shell in-call presentation so unlock
 		// lands on BeamioInCallScreen (aligned layout), not only CallKit chrome.
 		// Must not early-return when presented is already true — wake + retries.
-		DispatchQueue.main.async { [weak self] in
+		DispatchQueue.main.async {
 			let model = BeamioInCallScreenModel.shared
 			guard model.live else { return }
 			// A Speaker tap made while the call was connecting was dropped by activation.
 			model.reapplySpeakerAfterActivate()
 			NSLog("[BeamioCallKit] didActivate → reassert shell in-call surface")
-			self?.writeBusyQaBreadcrumb(
-				"lock-answer-reassert:didActivate:callId=\(model.callId.prefix(8)):appState=\(UIApplication.shared.applicationState.rawValue)"
-			)
 			model.reassertAfterCallKitActivate()
 		}
 		// Native Accept + voice channel after CallKit owns the audio session.
@@ -6023,8 +5461,75 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 	}
 
 	func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) {
+		VoiceV4HostCall.shared.audioActive(false)
+		BeamioCallTonePlayer.shared.callAudioDidDeactivate()
+		if audioSessionBeforeCall != nil { restoreAudioSession() }
+	}
+
+	func deactivateV4Audio() {
+		guard audioSessionBeforeCall != nil else { return }
 		BeamioCallTonePlayer.shared.callAudioDidDeactivate()
 		restoreAudioSession()
+	}
+
+	/// A proto 3 incoming call that CallKit already lists is refused. It is ended as failed through the host-ended path
+		/// (`reportHostEnded`), so the busy rule stops counting it while CallKit still lists it.
+		func endDeclinedV3(callId: String, sessionId: String) {
+			guard let uuid = callIds.first(where: {
+				$0.value.callId == callId && $0.value.sessionId == sessionId
+			})?.key else { return }
+			removeV4Call(uuid, callId: callId, sessionId: sessionId)
+			reportHostEnded(uuid, reason: .failed)
+		}
+
+		func endV4(callId: String, sessionId: String) {
+		guard let uuid = callIds.first(where: {
+			$0.value.callId == callId && $0.value.sessionId == sessionId
+		})?.key else { return }
+		removeV4Call(uuid, callId: callId, sessionId: sessionId)
+		reportHostEnded(uuid, reason: .remoteEnded)
+	}
+
+	/// A late VoIP push still needs a CallKit report. Its temporary UUID never
+	/// enters the live call table or the native offer and answer path.
+	func reportEndedVoicePush(completion: ((Error?) -> Void)?) {
+		let uuid = UUID()
+		let update = Self.makeAudioOnlyUpdate(displayHandle: "Beamio")
+		provider.reportNewIncomingCall(with: uuid, update: update) { [weak self] error in
+			DispatchQueue.main.async {
+				if error == nil { self?.reportHostEnded(uuid, reason: .remoteEnded) }
+				completion?(error)
+			}
+		}
+	}
+
+	private func consumeEndedV4Report(uuid: UUID, callId: String, sessionId: String, error: Error?) -> Bool {
+		guard VoiceV4HostCall.hasEnded(callId: callId, sessionId: sessionId) else { return false }
+		if let identity = callIds[uuid] {
+			guard identity.callId == callId, identity.sessionId == sessionId else { return true }
+			removeV4Call(uuid, callId: callId, sessionId: sessionId)
+		}
+		if error == nil { reportHostEnded(uuid, reason: .remoteEnded) }
+		return true
+	}
+
+	/// Reports a call as ended to CallKit and records that the host ended it, so the busy rule stops counting the
+		/// call while CallKit still lists it. The record is cleared when CallKit reports the end, or when the UUID is reported again.
+		private func reportHostEnded(_ uuid: UUID, reason: CXCallEndedReason) {
+			hostEndedUUIDs.insert(uuid)
+			provider.reportCall(with: uuid, endedAt: Date(), reason: reason)
+		}
+
+		private func removeV4Call(_ uuid: UUID, callId: String, sessionId: String) {
+		callIds.removeValue(forKey: uuid)
+		pendingIncomingReportStartedAt.removeValue(forKey: uuid)
+		answeredCallUUIDs.remove(uuid)
+		intentionallyEndingUUIDs.remove(uuid)
+		if pendingMediaStartUUID == uuid { pendingMediaStartUUID = nil }
+		if stickyPrimaryUUID == uuid { clearStickyPrimary(uuid: uuid) }
+		if stickyRingingSnapshot?.callId == callId && stickyRingingSnapshot?.sessionId == sessionId {
+			clearStickyRingingSnapshot(callId: callId)
+		}
 	}
 
 	private func restoreAudioSession() {
@@ -6053,7 +5558,7 @@ final class BeamioVoipIncomingBootstrap: NSObject, PKPushRegistryDelegate {
 	private var pendingBridgeActions: [(action: String, callId: String, sessionId: String)] = []
 	private var webBridge: ((String, String, String) -> Void)?
 	/// Last reported callId — suppress duplicate CallKit reports within a short window
-	/// (debug-incoming re-delivery / alert+VoIP race).
+	/// (alert + VoIP race).
 	private var lastReportedCallId: String = ""
 	private var lastReportedAt: Date = .distantPast
 
@@ -6077,10 +5582,7 @@ final class BeamioVoipIncomingBootstrap: NSObject, PKPushRegistryDelegate {
 			: "launch"
 		installVoipRegistry(reason: reason)
 		scheduleVoipTokenPoll(reason: reason)
-		// Do NOT auto `endAllCallsForDebug` on launch. That raced
-		// `beamio://debug-incoming` (report then 0.4s recreate wiped the
-		// ringing UUID, so debug-answer hit a zombie / piled chrome).
-		// QA teardown is explicit: `beamio://debug-end-all`.
+		// Do not tear down CallKit calls automatically on launch.
 		NSLog("[BeamioVoip] bootstrap started — PushKit+CallKit ready before WebView")
 	}
 
@@ -6171,7 +5673,7 @@ final class BeamioVoipIncomingBootstrap: NSObject, PKPushRegistryDelegate {
 		callKit.emitToWeb(action, callId: callId, sessionId: sessionId)
 	}
 
-	/// Alert APNs / debug-incoming / PWA soft-seed → system CallKit only.
+	/// Alert APNs / PWA soft-seed → system CallKit only.
 	func reportFromUserInfo(_ userInfo: [AnyHashable: Any], completion: ((Error?) -> Void)? = nil) {
 		let callId = (userInfo["callId"] as? String) ?? ""
 		let sessionId = (userInfo["sessionId"] as? String) ?? ""
@@ -6274,7 +5776,6 @@ final class BeamioVoipIncomingBootstrap: NSObject, PKPushRegistryDelegate {
 		   BeamioNativeVoiceSignaling.wasLocallyEnded(callId: callId, sessionId: sessionId)
 		{
 			NSLog("[BeamioVoip] soft report SKIP — already ended on this device callId=%@", callId)
-			callKit.writeBusyQaBreadcrumb("soft-skip-locally-ended:\(callId)")
 			// A busy reject: the page (back after a cold start) records it as
 			// "Missed call · While on another call". Record only.
 			if BeamioNativeVoiceSignaling.wasBusyRejected(callId: callId, sessionId: sessionId) {
@@ -6300,17 +5801,11 @@ final class BeamioVoipIncomingBootstrap: NSObject, PKPushRegistryDelegate {
 				callId,
 				softRecentSame ? "yes" : "no"
 			)
-			callKit.writeBusyQaBreadcrumb(
-				"soft-shortcut-live:\(callId):soft=\(softRecentSame):ck=true"
-			)
 			applyKnownTagThenScheduleVerify(payload: payload)
 			DispatchQueue.main.async { completion?(nil) }
 			return
 		}
 		if !mustReportForPushKit, softRecentSame, !callKitLiveSame {
-			callKit.writeBusyQaBreadcrumb(
-				"soft-recent-dead-rereport:\(callId):soft=true:ck=false"
-			)
 		}
 
 		// Soft FG + remoteEnded:
@@ -6329,22 +5824,15 @@ final class BeamioVoipIncomingBootstrap: NSObject, PKPushRegistryDelegate {
 				|| callKit.hasLiveIncoming(forCallId: callId, sessionId: sessionId)
 			let closeRaceSeconds: TimeInterval = 3
 			if ownedOrLive || endedAge >= closeRaceSeconds {
-				let crumb = ownedOrLive
-					? "soft-skip-remote-ended:\(callId)"
-					: "soft-skip-remote-ended-stale:\(callId):age=\(Int(endedAge))s"
 				NSLog(
 					"[BeamioVoip] soft report SKIP — remoteEnded age=%.2fs owned=%@ callId=%@",
 					endedAge,
 					ownedOrLive ? "yes" : "no",
 					callId
 				)
-				callKit.writeBusyQaBreadcrumb(crumb)
 				DispatchQueue.main.async { completion?(nil) }
 				return
 			}
-			callKit.writeBusyQaBreadcrumb(
-				"soft-allow-end-before-offer:\(callId):age=\(Int(endedAge * 1000))ms"
-			)
 			NSLog(
 				"[BeamioVoip] soft report ALLOW end-before-offer race age=%.2fs callId=%@",
 				endedAge,
@@ -6368,7 +5856,6 @@ final class BeamioVoipIncomingBootstrap: NSObject, PKPushRegistryDelegate {
 		// busy-pushkit declining while invisible sticky UUID stayed LIVE).
 		// v84: skip when CallKit already owns this incoming (PushKit race).
 		if callKit.hasLiveIncoming(forCallId: callId, sessionId: sessionId) {
-			callKit.writeBusyQaBreadcrumb("soft-skip-clearGhost-live:\(callId)")
 		} else {
 			_ = callKit.clearGhostStickyBlockingNewReport(
 				reason: "pre-reportIncomingCallKit",
@@ -6425,6 +5912,10 @@ final class BeamioVoipIncomingBootstrap: NSObject, PKPushRegistryDelegate {
 				completion?(error)
 				return
 			}
+			guard !VoiceV4HostCall.hasEnded(callId: callId, sessionId: sessionId) else {
+				completion?(error)
+				return
+			}
 			if wasBusy {
 				// PushKit busy: Apple required reportNewIncomingCall; only that
 				// UUID was CXEnd'd inside busyReject. Still sendDecline + chat.
@@ -6455,13 +5946,17 @@ final class BeamioVoipIncomingBootstrap: NSObject, PKPushRegistryDelegate {
 				completion?(nil)
 				return
 			}
-			// Stamp lastReported only after a real report attempt that can show
+			// A report that failed for good leaves no kept verdict behind (a retry has already run inside reportIncoming).
+				if error != nil { BeamioCallKeyVerdictClose.forgetPendingVerdict(callId: callId, sessionId: sessionId) }
+				// Stamp lastReported only after a real report attempt that can show
 			// chrome (success), or after PushKit (Apple already consumed the wake).
 			if error == nil || mustReportForPushKit {
 				self.lastReportedCallId = callId
 				self.lastReportedAt = Date()
 			}
 			if error == nil {
+				// A non-pass verdict that arrived before CallKit held this call is closed now (one query at the registration point).
+				DispatchQueue.main.async { BeamioCallKeyVerdictClose.closePendingIfJudged(callId: callId, sessionId: sessionId) }
 				self.applyKnownTagThenScheduleVerify(payload: payload)
 			}
 			completion?(error)
@@ -6526,7 +6021,19 @@ final class BeamioVoipIncomingBootstrap: NSObject, PKPushRegistryDelegate {
 		}
 	}
 
+	/// Rechecks the shared device-busy state before a V3 or V4 outgoing dial is attached or started.
+	/// The caller releases this dial's prepareId first, so an idle device is not blocked by its own reservation.
+	func admitOutgoingDial(callId: String, sessionId: String) -> Bool {
+		guard !callKit.isBusyExcluding(callId: "", sessionId: "") else {
+			emitCallActionToWeb("callDialerFailed", callId: callId, sessionId: sessionId)
+			return false
+		}
+		return true
+	}
+
 	private func forwardCallKitAction(_ action: String, callId: String, sessionId: String) {
+		// Whether this call had already ended. The local end mark below sets that state, so it is read first.
+		let v4EndedBeforeDecline = VoiceV4HostCall.hasEnded(callId: callId, sessionId: sessionId)
 		// Decline / Answer / End: native entry path — do not wait for PWA.
 		if action == "callRejected" || action == "callEnded" {
 			// A later soft report of this call (PWA, replayed offer) must not ring again.
@@ -6537,18 +6044,13 @@ final class BeamioVoipIncomingBootstrap: NSObject, PKPushRegistryDelegate {
 			// the same End a Decline makes. A ring that long is a timeout.
 			let rang = BeamioNativeVoiceSignaling.takeIncomingRingSeconds(callId: callId)
 			let timedOut = (rang ?? 0) >= BeamioNativeVoiceSignaling.systemRingTimeoutSeconds
-			let rangText = rang.map { String(Int($0)) } ?? "?"
 			if BeamioNativeVoiceSignaling.wasRemoteEnded(callId: callId, sessionId: sessionId) {
 				// The caller cancelled: nothing to decline, and no uplink is needed.
 				lastReportedCallId = ""
 				lastReportedAt = .distantPast
-				BeamioNativeVoiceSignaling.qaTrail("incoming ended callId=\(callId.prefix(8)) as=caller-cancelled rang=\(rangText)s")
 				NSLog("[BeamioVoip] caller cancelled callId=%@ — no decline sent", callId)
 				return
 			}
-			BeamioNativeVoiceSignaling.qaTrail(
-				"incoming ended callId=\(callId.prefix(8)) as=\(timedOut ? "timeout" : "decline") rang=\(rangText)s"
-			)
 			if timedOut {
 				// Tell the caller it timed out (it would ring up to 180 s), and let the
 				// page record it as missed without sending its own.
@@ -6558,6 +6060,10 @@ final class BeamioVoipIncomingBootstrap: NSObject, PKPushRegistryDelegate {
 				lastReportedAt = .distantPast
 				return
 			}
+			// A V4 offer fetched for this decline is rejected once, never rung. A call that had already ended
+			// gets nothing.
+			VoiceV4PreconnectRejectSender.registerKillPathDecline(callId: callId, sessionId: sessionId,
+				endedBefore: v4EndedBeforeDecline, nowMs: Int64(Date().timeIntervalSince1970 * 1000))
 			BeamioNativeVoiceSignaling.sendDecline(callId: callId, sessionId: sessionId)
 			// Allow a new VoIP push for the same peer to report CallKit again.
 			lastReportedCallId = ""
@@ -6575,11 +6081,9 @@ final class BeamioVoipIncomingBootstrap: NSObject, PKPushRegistryDelegate {
 			// CallKit record), not whatever the page reports. A mismatch is refused here.
 			let nativeHoldsIncoming = BeamioVoipIncomingBootstrap.shared.callKit.callKitHasCall(callId: callId)
 			guard nativeHoldsIncoming else {
-				BeamioQALog.write("pwa answer refused: callId not held natively callId=\(callId.prefix(8))")
 				return
 			}
 			guard BeamioNativeVoiceSignaling.bindAnsweredCall(callId: callId) else {
-				BeamioQALog.write("pwa answer bind refused callId=\(callId.prefix(8)) cancelled")
 				BeamioVoipIncomingBootstrap.shared.callKit.end(callId: callId, sessionId: sessionId)
 				return
 			}
@@ -6658,18 +6162,10 @@ final class BeamioVoipIncomingBootstrap: NSObject, PKPushRegistryDelegate {
 		for type: PKPushType,
 		completion: @escaping () -> Void
 	) {
-		BeamioGuardianRoster.kick()
 		let body = payload.dictionaryPayload
 		let callId = (body["callId"] as? String) ?? (body["call_id"] as? String) ?? ""
 		let sessionId = (body["sessionId"] as? String) ?? (body["session_id"] as? String) ?? ""
 		let action = ((body["action"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-		BeamioNativeVoiceSignaling.qaTrail(
-			"pushkit incoming action=\(action.isEmpty ? "ring" : action) callId=\(callId.prefix(8))"
-		)
-		if action.isEmpty || action == "ring" {
-			// Cold wake: load OpenPGP while it rings, not after Answer (entries: SDK pool hold).
-			BeamioVoiceV3.prepareCallSetup()
-		}
 		let peerAddress = (body["peerAddress"] as? String) ?? ""
 		let displayNameRaw = (body["displayName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
 		let displayName: String = {
@@ -6694,6 +6190,16 @@ final class BeamioVoipIncomingBootstrap: NSObject, PKPushRegistryDelegate {
 			NSLog("[BeamioVoip] PushKit missing callId — reporting fallback %@", resolvedId)
 		}
 
+		if VoiceV4HostCall.hasEnded(callId: resolvedId, sessionId: sessionId) {
+			callKit.reportEndedVoicePush { _ in completion() }
+			return
+		}
+		BeamioGuardianRoster.kick()
+		if action.isEmpty || action == "ring" {
+			// Cold wake: load OpenPGP while it rings, before Answer.
+			BeamioVoiceV3.prepareCallSetup()
+		}
+
 		// Caller cancel / hangup while callee is background (YouTube FG): soft SSE is
 		// dead, so Chat voice_end never arrives. Mailbox fires VoIP action=end.
 		if action == "end" {
@@ -6707,7 +6213,6 @@ final class BeamioVoipIncomingBootstrap: NSObject, PKPushRegistryDelegate {
 			// v72 (1): a push end drives no call state; the live call ends by its own signed path or ring timeout.
 			if hadLive {
 				NSLog("[BeamioVoip] PushKit end — tore live CallKit callId=%@", resolvedId)
-				callKit.writeBusyQaBreadcrumb("pushkit-end-tore-live:\(resolvedId)")
 				completion()
 				return
 			}
@@ -6718,9 +6223,6 @@ final class BeamioVoipIncomingBootstrap: NSObject, PKPushRegistryDelegate {
 				"[BeamioVoip] PushKit end — orphan report+end callId=%@ alreadyEnded=%@",
 				resolvedId,
 				alreadyEnded ? "yes" : "no"
-			)
-			callKit.writeBusyQaBreadcrumb(
-				"pushkit-end-orphan:\(resolvedId):alreadyEnded=\(alreadyEnded ? "yes" : "no")"
 			)
 			reportIncomingCallKit(
 				callId: resolvedId,
@@ -6769,6 +6271,10 @@ final class BeamioVoipIncomingBootstrap: NSObject, PKPushRegistryDelegate {
 				)
 			} else {
 				NSLog("[BeamioVoip] PushKit→CallKit done OK — completing PushKit")
+			}
+			guard !VoiceV4HostCall.hasEnded(callId: resolvedId, sessionId: sessionId) else {
+				completion()
+				return
 			}
 			NotificationCenter.default.post(
 				name: .cashTreesIncomingVoiceCallPush,
@@ -6820,6 +6326,10 @@ final class BeamioVoipIncomingBootstrap: NSObject, PKPushRegistryDelegate {
 					return
 				}
 				if BeamioNativeVoiceSignaling.shouldApplyLateOffer(resolved, callId: callId, sessionId: sessionId) {
+					// Caller key judgement of this verified offer (the SDK entry for an offer the shell verified before the SDK ran).
+					// callId and sessionId are the PushKit keys CallKit holds for this call (checked by shouldApplyLateOffer through
+					// callKitHasCall), so a non-pass verdict finds the ringing call. callerEoa is the verified offer's caller.
+					BeamioConetChatModule.beginIncomingCallKeyJudgement(callId: callId, sessionId: sessionId, callerEoa: resolved.callerEoa)
 					BeamioNativeVoiceSignaling.rememberOffer(resolved)
 					BeamioNativeVoiceSignaling.sendRingingIfNeeded(resolved)
 				} else if resolved.answerable {
@@ -6865,6 +6375,11 @@ final class BeamioVoipIncomingBootstrap: NSObject, PKPushRegistryDelegate {
 				return
 			}
 			if resolved.answerable {
+				if BeamioVoiceOfferIdentity.withinSignedExpiry(resolved) {
+					// Second I-2 site (scheduled verified identity, after CallKit reports the call): the same entry as the prefetch path.
+					// callId and sessionId are the PushKit keys CallKit holds; callerEoa is the verified offer's caller.
+					BeamioConetChatModule.beginIncomingCallKeyJudgement(callId: callId, sessionId: sessionId, callerEoa: resolved.callerEoa)
+				}
 				BeamioNativeVoiceSignaling.rememberOffer(resolved)
 				BeamioNativeVoiceSignaling.sendRingingIfNeeded(resolved)
 			}

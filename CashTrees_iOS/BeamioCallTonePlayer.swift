@@ -108,7 +108,7 @@ final class BeamioCallTonePlayer {
 	/// on the call's audio session, then `completion` (end the call) about 3 s
 	/// later. Main thread.
 	///
-	/// RC3d b3: the busy reject can arrive before CallKit's `didActivate` (a
+	/// The busy reject can arrive before CallKit's `didActivate` (a
 	/// fast callee answers within about 0.5 s of the dial), and the tone was
 	/// skipped. Now it waits up to `busyAudioWait` for the call audio, then
 	/// plays all 3 s. If the audio never comes, the call ends after the old 3 s.
@@ -119,13 +119,11 @@ final class BeamioCallTonePlayer {
 		let generation = busyGeneration
 		guard callAudioActive else {
 			NSLog("[BeamioCallTone] busy tone waits for call audio")
-			BeamioNativeVoiceSignaling.qaTrail("busy-tone-wait")
 			busyWaiting = completion
 			DispatchQueue.main.asyncAfter(deadline: .now() + Self.busyAudioWait) { [weak self] in
 				guard let self, self.busyGeneration == generation, let done = self.busyWaiting else { return }
 				self.busyWaiting = nil
 				NSLog("[BeamioCallTone] busy tone skipped: call audio not active")
-				BeamioNativeVoiceSignaling.qaTrail("busy-tone-skipped")
 				let rest = max(0, Self.busySeconds - Self.busyAudioWait)
 				DispatchQueue.main.asyncAfter(deadline: .now() + rest) { done() }
 			}
@@ -158,7 +156,6 @@ final class BeamioCallTonePlayer {
 			if next.play() {
 				busyPlayer = next
 				NSLog("[BeamioCallTone] busy start")
-				BeamioNativeVoiceSignaling.qaTrail("busy-tone-start")
 			} else {
 				NSLog("[BeamioCallTone] busy play refused")
 			}
@@ -195,7 +192,6 @@ final class BeamioCallTonePlayer {
 			let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
 				.map { $0.portType.rawValue }.joined(separator: ",")
 			NSLog("[BeamioCallTone] ringback start reason=%@ out=%@", reason, outputs)
-			BeamioNativeVoiceSignaling.qaTrail("ringback-start:\(reason):out=\(outputs)")
 		} catch {
 			NSLog("[BeamioCallTone] ringback player failed %@", error.localizedDescription)
 		}
@@ -205,7 +201,6 @@ final class BeamioCallTonePlayer {
 		player?.stop()
 		player = nil
 		NSLog("[BeamioCallTone] ringback stop reason=%@", reason)
-		BeamioNativeVoiceSignaling.qaTrail("ringback-stop:\(reason)")
 	}
 
 	/// Three 0.5 s tones with 0.5 s gaps (3 s) as 16 kHz mono 16-bit WAV.
