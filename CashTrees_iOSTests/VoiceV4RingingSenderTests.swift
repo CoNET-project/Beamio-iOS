@@ -17,10 +17,13 @@ struct VoiceV4RingingSenderTests {
         var verifyCode: String?
         var materialAvailable = true
         var live = true
+        var holdNextPrepare = false
         var postResults: [Bool] = []
         var posted = 0
         var prepareCount = 0
         var verifyCount = 0
+        private var pendingPrepare: (((VoiceV4RingingSender.CallerMaterial?) -> Void), VoiceV4RingingSender.CallerMaterial?)?
+        private var liveChecksAfterFirstPostCount = 0
         var innerJSON: [String: Any]?
         var encryptedArmor = ""
         var usedTempArmor = ""
@@ -47,8 +50,21 @@ struct VoiceV4RingingSenderTests {
             let available = materialAvailable
             let value = VoiceV4RingingSender.CallerMaterial(localEoa: VoiceV4RingingSenderTests.callee,
                 callerUserPgp: "verified-caller-pgp", callerRoute: "verified-caller-route")
+            if holdNextPrepare {
+                pendingPrepare = (completion, available ? value : nil)
+                lock.unlock()
+                return
+            }
             lock.unlock()
             completion(available ? value : nil)
+        }
+        func hasPendingPrepare() -> Bool { lock.lock(); defer { lock.unlock() }; return pendingPrepare != nil }
+        func releasePendingPrepare() {
+            lock.lock()
+            let pending = pendingPrepare
+            pendingPrepare = nil
+            lock.unlock()
+            if let pending { pending.0(pending.1) }
         }
         func recordInner(_ plaintext: String, armor: String, fingerprint: String) -> String? {
             lock.lock(); defer { lock.unlock() }
@@ -80,7 +96,12 @@ struct VoiceV4RingingSenderTests {
             lock.lock(); defer { lock.unlock() }
             return (posted, prepareCount, verifyCount)
         }
-        func getLive() -> Bool { lock.lock(); defer { lock.unlock() }; return live }
+        func getLive() -> Bool {
+            lock.lock(); defer { lock.unlock() }
+            if posted > 0 { liveChecksAfterFirstPostCount += 1 }
+            return live
+        }
+        func liveChecksAfterFirstPost() -> Int { lock.lock(); defer { lock.unlock() }; return liveChecksAfterFirstPostCount }
         func setLive(_ value: Bool) { lock.lock(); live = value; lock.unlock() }
         func currentNow() -> Int64 { lock.lock(); defer { lock.unlock() }; return now }
         func threadFlags() -> [String: Bool] { lock.lock(); defer { lock.unlock() }; return offMain }
@@ -137,6 +158,14 @@ struct VoiceV4RingingSenderTests {
             deactivateAudio: {}, end: { _, _ in }, legacyEnded: { _, _ in }, mediaReceived: { _, _ in })
     }
 
+    private func heldReportSystem(_ hold: @escaping (@escaping (Error?) -> Void) -> Void) -> VoiceV4HostCall.SystemIO {
+        VoiceV4HostCall.SystemIO(
+            hasCall: { false }, isRinging: { _, _ in false },
+            report: { _, _, completion in hold(completion) },
+            start: { _, _, _ in }, connected: { _, _, _ in }, closeSurface: { _ in },
+            deactivateAudio: {}, end: { _, _ in }, legacyEnded: { _, _ in }, mediaReceived: { _, _ in })
+    }
+
     private func audio() -> VoiceV4HostCall.AudioIO {
         VoiceV4HostCall.AudioIO(start: { _ in }, stop: {}, setMuted: { _ in }, play: { _ in })
     }
@@ -154,6 +183,34 @@ struct VoiceV4RingingSenderTests {
             }
             return try await body()
         }
+    }
+
+    private func mainQueueFence() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+    }
+
+    private func assertNoSendAfterFence(_ probe: Probe, verifiesBefore: Int) async {
+        await mainQueueFence()
+        let observedSendWork = await waitFor(0.3) {
+            let counts = probe.counts()
+            return counts.verifies > verifiesBefore || counts.posted > 0
+        }
+        #expect(!observedSendWork)
+        #expect(probe.counts().posted == 0)
+    }
+
+    private func restoreDefault(_ value: Any?, key: String) {
+        if let value { UserDefaults.standard.set(value, forKey: key) }
+        else { UserDefaults.standard.removeObject(forKey: key) }
+    }
+
+    private func defaultsMatch(_ current: Any?, _ saved: Any?) -> Bool {
+        guard let saved else { return current == nil }
+        guard let current else { return false }
+        if let currentDictionary = current as? NSDictionary { return currentDictionary.isEqual(saved) }
+        return (current as? NSObject)?.isEqual(saved) ?? false
     }
 
     @Test func testV4AdmitRinging_softReportSuccess_sendsProtected9KeyRingingOnce() async {
@@ -212,12 +269,28 @@ struct VoiceV4RingingSenderTests {
     }
 
     @Test func testV4Ringing_busySilenced_doesNotSend() async {
-        let probe = Probe()
-        probe.setLive(false) // mirrors the host busy/end gate, including BeamioBusyLedger.ringingSilenced.
-        sender(probe).sendIfNeeded(offer: offer()) { probe.getLive() }
-        try? await Task.sleep(for: .milliseconds(100))
-        #expect(probe.counts().posted == 0)
-        #expect(probe.counts().prepared == 0)
+        await withPointer {
+            let ledger = BeamioBusyLedger.shared
+            let savedSnapshot = ledger.read()
+            let probe = Probe()
+            let incoming = offer()
+            let cid = incoming["callId"] as! String
+            let sid = incoming["sessionId"] as! String
+            var reportCompletion: ((Error?) -> Void)?
+            let host = VoiceV4HostCall(verification: verification(probe),
+                system: heldReportSystem { reportCompletion = $0 }, audio: audio(), ringingSender: sender(probe))
+            defer {
+                host.systemReset()
+                ledger.publish(savedSnapshot)
+            }
+            host.retainIncoming(incoming)
+            #expect(await waitFor { host.owns(callId: cid, sessionId: sid) && reportCompletion != nil })
+            #expect(host.owns(callId: cid, sessionId: sid))
+            let verifiesBefore = probe.counts().verifies
+            ledger.publish(BeamioBusySnapshot(live: [.init(uuid: UUID(), ids: ["other-c", "other-s"])]))
+            reportCompletion?(nil)
+            await assertNoSendAfterFence(probe, verifiesBefore: verifiesBefore)
+        }
     }
 
     @Test func testV4Ringing_callerKeyJudgementFailed_doesNotSend() async {
@@ -253,11 +326,145 @@ struct VoiceV4RingingSenderTests {
     }
 
     @Test func testV4Ringing_peerCancelledOrEnded_doesNotSend() async {
-        let probe = Probe()
-        probe.setLive(false) // host's call identity, answer, remote/local/strict end and deadline gate.
-        sender(probe).sendIfNeeded(offer: offer()) { probe.getLive() }
-        try? await Task.sleep(for: .milliseconds(100))
-        #expect(probe.counts().posted == 0)
+        await withPointer {
+            let strictKey = "beamio.voice.strictEnded"
+            let savedStrict = UserDefaults.standard.object(forKey: strictKey)
+            do {
+                defer { restoreDefault(savedStrict, key: strictKey) }
+                let probe = Probe()
+                probe.holdNextPrepare = true
+                let incoming = offer()
+                let cid = incoming["callId"] as! String
+                let sid = incoming["sessionId"] as! String
+                var reportCompletion: ((Error?) -> Void)?
+                let host = VoiceV4HostCall(verification: verification(probe),
+                    system: heldReportSystem { reportCompletion = $0 }, audio: audio(), ringingSender: sender(probe))
+                defer { host.systemReset() }
+                host.retainIncoming(incoming)
+                #expect(await waitFor { host.owns(callId: cid, sessionId: sid) && reportCompletion != nil })
+                #expect(host.owns(callId: cid, sessionId: sid))
+                let verifiesBefore = probe.counts().verifies
+                reportCompletion?(nil)
+                #expect(await waitFor { probe.hasPendingPrepare() })
+                host.peerCancelled(callId: cid, sessionId: sid, from: Self.caller)
+                #expect(!host.owns(callId: cid, sessionId: sid))
+                probe.releasePendingPrepare()
+                await assertNoSendAfterFence(probe, verifiesBefore: verifiesBefore + 1)
+                host.systemReset()
+            }
+            #expect(defaultsMatch(UserDefaults.standard.object(forKey: strictKey), savedStrict))
+        }
+    }
+
+    @Test func testV4Ringing_remoteEndedAfterAdmission_doesNotSend() async {
+        await withPointer {
+            let remoteKey = "beamio.voice.remoteEnded"
+            let savedRemote = UserDefaults.standard.object(forKey: remoteKey)
+            let probe = Probe()
+            let incoming = offer()
+            let cid = incoming["callId"] as! String
+            let sid = incoming["sessionId"] as! String
+            var reportCompletion: ((Error?) -> Void)?
+            let host = VoiceV4HostCall(verification: verification(probe),
+                system: heldReportSystem { reportCompletion = $0 }, audio: audio(), ringingSender: sender(probe))
+            do {
+                defer { host.systemReset(); restoreDefault(savedRemote, key: remoteKey) }
+                host.retainIncoming(incoming)
+                #expect(await waitFor { host.owns(callId: cid, sessionId: sid) && reportCompletion != nil })
+                #expect(host.owns(callId: cid, sessionId: sid))
+                let verifiesBefore = probe.counts().verifies
+                let nowSec = Date().timeIntervalSince1970
+                UserDefaults.standard.set([cid: nowSec, sid: nowSec], forKey: remoteKey)
+                #expect(BeamioNativeVoiceSignaling.wasRemoteEnded(callId: cid, sessionId: sid))
+                #expect(!BeamioNativeVoiceSignaling.wasLocallyEnded(callId: cid, sessionId: sid))
+                #expect(!BeamioNativeVoiceSignaling.wasStrictEnded(callId: cid, sessionId: sid))
+                reportCompletion?(nil)
+                await assertNoSendAfterFence(probe, verifiesBefore: verifiesBefore)
+            }
+            #expect(defaultsMatch(UserDefaults.standard.object(forKey: remoteKey), savedRemote))
+        }
+    }
+
+    @Test func testV4Ringing_locallyEndedAfterAdmission_doesNotSend() async {
+        await withPointer {
+            let localKey = "beamio.voice.locallyEnded"
+            let strictKey = "beamio.voice.strictEnded"
+            let savedLocal = UserDefaults.standard.object(forKey: localKey)
+            let savedStrict = UserDefaults.standard.object(forKey: strictKey)
+            let probe = Probe()
+            let incoming = offer()
+            let cid = incoming["callId"] as! String
+            let sid = incoming["sessionId"] as! String
+            var reportCompletion: ((Error?) -> Void)?
+            let host = VoiceV4HostCall(verification: verification(probe),
+                system: heldReportSystem { reportCompletion = $0 }, audio: audio(), ringingSender: sender(probe))
+            do {
+                defer {
+                    host.systemReset()
+                    restoreDefault(savedLocal, key: localKey)
+                    restoreDefault(savedStrict, key: strictKey)
+                }
+                host.retainIncoming(incoming)
+                #expect(await waitFor { host.owns(callId: cid, sessionId: sid) && reportCompletion != nil })
+                #expect(host.owns(callId: cid, sessionId: sid))
+                let verifiesBefore = probe.counts().verifies
+                BeamioNativeVoiceSignaling.markLocallyEnded(callId: cid, sessionId: "")
+                #expect(BeamioNativeVoiceSignaling.wasLocallyEnded(callId: cid, sessionId: sid))
+                #expect(!BeamioNativeVoiceSignaling.wasStrictEnded(callId: cid, sessionId: sid))
+                reportCompletion?(nil)
+                await assertNoSendAfterFence(probe, verifiesBefore: verifiesBefore)
+            }
+            #expect(defaultsMatch(UserDefaults.standard.object(forKey: localKey), savedLocal))
+            #expect(defaultsMatch(UserDefaults.standard.object(forKey: strictKey), savedStrict))
+        }
+    }
+
+    @Test func testV4Ringing_strictlyEndedAfterAdmission_doesNotSend() async {
+        await withPointer {
+            let strictKey = "beamio.voice.strictEnded"
+            let savedStrict = UserDefaults.standard.object(forKey: strictKey)
+            let probe = Probe()
+            let incoming = offer()
+            let cid = incoming["callId"] as! String
+            let sid = incoming["sessionId"] as! String
+            var reportCompletion: ((Error?) -> Void)?
+            let host = VoiceV4HostCall(verification: verification(probe),
+                system: heldReportSystem { reportCompletion = $0 }, audio: audio(), ringingSender: sender(probe))
+            do {
+                defer { host.systemReset(); restoreDefault(savedStrict, key: strictKey) }
+                host.retainIncoming(incoming)
+                #expect(await waitFor { host.owns(callId: cid, sessionId: sid) && reportCompletion != nil })
+                #expect(host.owns(callId: cid, sessionId: sid))
+                let verifiesBefore = probe.counts().verifies
+                BeamioNativeVoiceSignaling.markStrictEnded(callId: cid, sessionId: sid)
+                #expect(BeamioNativeVoiceSignaling.wasStrictEnded(callId: cid, sessionId: sid))
+                #expect(!BeamioNativeVoiceSignaling.wasLocallyEnded(callId: cid, sessionId: sid))
+                reportCompletion?(nil)
+                await assertNoSendAfterFence(probe, verifiesBefore: verifiesBefore)
+            }
+            #expect(defaultsMatch(UserDefaults.standard.object(forKey: strictKey), savedStrict))
+        }
+    }
+
+    @Test func testV4Ringing_answeredBeforeSend_doesNotSend() async {
+        await withPointer {
+            let probe = Probe()
+            let incoming = offer()
+            let cid = incoming["callId"] as! String
+            let sid = incoming["sessionId"] as! String
+            var reportCompletion: ((Error?) -> Void)?
+            let host = VoiceV4HostCall(verification: verification(probe),
+                system: heldReportSystem { reportCompletion = $0 }, audio: audio(), ringingSender: sender(probe))
+            defer { host.systemReset() }
+            host.retainIncoming(incoming)
+            #expect(await waitFor { host.owns(callId: cid, sessionId: sid) && reportCompletion != nil })
+            #expect(host.owns(callId: cid, sessionId: sid))
+            let verifiesBefore = probe.counts().verifies
+            #expect(host.answered(callId: cid, sessionId: sid))
+            #expect(host.owns(callId: cid, sessionId: sid))
+            reportCompletion?(nil)
+            await assertNoSendAfterFence(probe, verifiesBefore: verifiesBefore)
+        }
     }
 
     @Test func testV4Ringing_callOrSessionMismatchOrUnverified_doesNotSend() async {
@@ -304,6 +511,18 @@ struct VoiceV4RingingSenderTests {
         failProbe.setLive(false)
         try? await Task.sleep(for: .milliseconds(800))
         #expect(failProbe.counts().posted == 3)
+    }
+
+    @Test func testV4Ringing_endedBeforeRetry_abortsSecondPost() async {
+        let probe = Probe()
+        probe.postResults = [false, true]
+        let instance = sender(probe)
+        instance.sendIfNeeded(offer: offer(), isStillLive: { probe.getLive() })
+        #expect(await waitFor { probe.counts().posted == 1 })
+        probe.setLive(false)
+        #expect(await waitFor(2) { probe.liveChecksAfterFirstPost() >= 1 || probe.counts().posted >= 2 })
+        #expect(probe.liveChecksAfterFirstPost() >= 1)
+        #expect(probe.counts().posted == 1)
     }
 
     @Test func testV4Ringing_runsOffMainThread() async {
