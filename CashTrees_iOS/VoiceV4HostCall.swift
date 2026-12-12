@@ -164,6 +164,7 @@ final class VoiceV4HostCall {
     private let audio: AudioIO
     private let verification: VoiceV4VerificationDependency
     private let answerFactory: VoiceV4HostAnswerFactory
+    private let ringingSender: VoiceV4RingingSender
     private var call: Call?
     private var audioActivated = false
     private var audioReorder: VoiceV4AudioReorderQueue?
@@ -178,12 +179,14 @@ final class VoiceV4HostCall {
     init(verification: VoiceV4VerificationDependency,
          system: SystemIO = .callKit,
          audio: AudioIO = .device(),
-         relayIO: @escaping (String, String) -> VoiceV4RelayTransport.IO = VoiceV4RelayTransport.liveIO) {
+         relayIO: @escaping (String, String) -> VoiceV4RelayTransport.IO = VoiceV4RelayTransport.liveIO,
+         ringingSender: VoiceV4RingingSender? = nil) {
         self.verification = verification
         self.system = system
         self.audio = audio
         self.relayIO = relayIO
         self.answerFactory = VoiceV4HostAnswerFactory(verification: verification)
+        self.ringingSender = ringingSender ?? VoiceV4RingingSender(verification: verification)
     }
 
     func pageReady(eoa: String, emit: @escaping ([String: Any], (() -> Void)?) -> Void) {
@@ -382,17 +385,34 @@ final class VoiceV4HostCall {
     private func admitRinging(_ next: Call, offer: [String: Any], alreadyRinging: Bool) {
         call = next
         startDeadline(for: next)
+        let sendRinging = { [weak self, weak next] in
+            guard let self, let next else { return }
+            self.ringingSender.sendIfNeeded(offer: offer) { [weak self, weak next] in
+                guard let self, let next, self.call === next, !next.started,
+                      !BeamioBusyLedger.shared.ringingSilenced(callId: next.callId, sessionId: next.sessionId),
+                      !BeamioNativeVoiceSignaling.wasRemoteEnded(callId: next.callId, sessionId: next.sessionId),
+                      !BeamioNativeVoiceSignaling.wasLocallyEnded(callId: next.callId, sessionId: next.sessionId),
+                      !BeamioNativeVoiceSignaling.wasStrictEnded(callId: next.callId, sessionId: next.sessionId),
+                      Self.now() < next.deadline else { return false }
+                return true
+            }
+        }
         VoiceV4PreconnectRejectSender.prearmDeclined(offer: offer) { [weak next] prepared in
             next?.preparedDeclined = prepared
         }
         if !alreadyRinging {
             system.report(next.callId, next.sessionId) { [weak self, weak next] error in
-                guard error != nil else { return }
                 DispatchQueue.main.async {
                     guard let self, let next, self.call === next else { return }
-                    self.finish(next, cause: nil)
+                    if error != nil {
+                        self.finish(next, cause: nil)
+                    } else {
+                        sendRinging()
+                    }
                 }
             }
+        } else {
+            sendRinging()
         }
     }
 
