@@ -587,6 +587,202 @@ struct VoiceV4PreconnectRejectTests {
         }
     }
 
+    // MARK: - Production SDK binding
+
+    private func withProductionBinding<T>(_ probe: RejectProbe,
+                                          sdkPrepare: @escaping VoiceV4PreconnectRejectSeam.SDKPrepare,
+                                          _ body: () async throws -> T) async rethrows -> T {
+        let savedBinding = VoiceV4PreconnectRejectSeam.binding
+        let savedPrepare = VoiceV4PreconnectRejectSeam.sdkPrepare
+        let savedPost = VoiceV4PreconnectRejectSender.postPrepared
+        VoiceV4PreconnectRejectSeam.binding = VoiceV4PreconnectRejectSeam.productionBinding
+        VoiceV4PreconnectRejectSeam.sdkPrepare = sdkPrepare
+        VoiceV4PreconnectRejectSender.postPrepared = { prepared in
+            probe.notePosted(prepared.text)
+            return true
+        }
+        defer {
+            VoiceV4PreconnectRejectSeam.binding = savedBinding
+            VoiceV4PreconnectRejectSeam.sdkPrepare = savedPrepare
+            VoiceV4PreconnectRejectSender.postPrepared = savedPost
+        }
+        return try await body()
+    }
+
+    private static func preparedReject(_ reason: String, callId: String = "binding-test") -> ConetChatSDK.VoiceV4PreparedReject {
+        ConetChatSDK.VoiceV4PreparedReject(text: "\(callId)|\(reason)", localEoa: callee,
+                                           callerUserPgp: "caller-user-pgp", callerRoute: "caller-route")
+    }
+
+    @Test func productionBindingInvokesSdkPrepareAndReturnsPreparedReject() async {
+        let probe = RejectProbe()
+        var observedOffer: [String: Any] = [:]
+        var observedReason = ""
+        var result: CashTrees_iOS.VoiceV4PreparedReject?
+        await withProductionBinding(probe, sdkPrepare: { offer, reason, completion in
+            observedOffer = offer
+            observedReason = reason
+            probe.notePrepared("binding-test|declined")
+            completion(Self.preparedReject(reason))
+        }) {
+            VoiceV4PreconnectRejectSeam.voiceV4PreparePreconnectReject(
+                offer: ["callId": "binding-test"], reason: "declined") { result = $0 }
+        }
+        #expect(probe.preparedCount(callId: "binding-test", reason: "declined") == 1)
+        #expect(observedOffer["callId"] as? String == "binding-test")
+        #expect(observedReason == "declined")
+        #expect(result?.text == "binding-test|declined")
+    }
+
+    @Test func productionBindingMapsAllFourSdkFields() async {
+        let probe = RejectProbe()
+        var result: CashTrees_iOS.VoiceV4PreparedReject?
+        let sdkResult = ConetChatSDK.VoiceV4PreparedReject(
+            text: "distinct-ciphertext", localEoa: "distinct-local-eoa",
+            callerUserPgp: "distinct-caller-user-pgp", callerRoute: "distinct-caller-route")
+        await withProductionBinding(probe, sdkPrepare: { _, _, completion in completion(sdkResult) }) {
+            VoiceV4PreconnectRejectSeam.voiceV4PreparePreconnectReject(
+                offer: [:], reason: "busy") { result = $0 }
+        }
+        #expect(result?.text == "distinct-ciphertext")
+        #expect(result?.localEoa == "distinct-local-eoa")
+        #expect(result?.callerUserPgp == "distinct-caller-user-pgp")
+        #expect(result?.callerRoute == "distinct-caller-route")
+    }
+
+    @Test func senderSilentAndReleasesDedupeWhenSdkReturnsNil() async {
+        let probe = RejectProbe()
+        let callId = Self.hex("b")
+        let offer: [String: Any] = ["callId": callId, "sessionId": Self.sessionId, "to": Self.callee]
+        let lock = NSLock()
+        var attempts = 0
+        await withPointer(Self.callee) {
+            await withProductionBinding(probe, sdkPrepare: { _, reason, completion in
+                lock.lock()
+                attempts += 1
+                let current = attempts
+                lock.unlock()
+                completion(current == 1 ? nil : Self.preparedReject(reason, callId: callId))
+            }) {
+                VoiceV4PreconnectRejectSender.sendOnce(offer: offer, reason: "declined")
+                #expect(await Self.waitFor { lock.lock(); defer { lock.unlock() }; return attempts == 1 })
+                try? await Task.sleep(for: .milliseconds(200))
+                #expect(probe.postedCount(callId: callId, reason: "declined") == 0)
+                VoiceV4PreconnectRejectSender.sendOnce(offer: offer, reason: "declined")
+                #expect(await Self.waitFor { probe.postedCount(callId: callId, reason: "declined") == 1 })
+            }
+        }
+    }
+
+    @Test func reasonOutsideClosedSetDoesNotCallSdkPrepare() async {
+        let probe = RejectProbe()
+        var prepareCount = 0
+        await withProductionBinding(probe, sdkPrepare: { _, _, completion in
+            prepareCount += 1
+            completion(Self.preparedReject("declined"))
+        }) {
+            for reason in ["timeout", "", "relay"] {
+                VoiceV4PreconnectRejectSeam.voiceV4PreparePreconnectReject(offer: [:], reason: reason) { value in
+                    if let value { Issue.record("Unexpected prepared reject for reason: \(reason): \(value.text)") }
+                }
+            }
+        }
+        #expect(prepareCount == 0)
+    }
+
+    @Test func busyHostCallSitePassesBusyThroughProductionBinding() async {
+        let probe = RejectProbe()
+        let firstId = String(repeating: "c", count: 16) + String(repeating: "1", count: 16)
+        let busyId = String(repeating: "c", count: 16) + String(repeating: "2", count: 16)
+        let key = Self.freshKey()
+        await withPointer(Self.callee) {
+            await withProductionBinding(probe, sdkPrepare: { _, reason, completion in
+                probe.notePrepared("sdk|\(reason)")
+                completion(Self.preparedReject(reason, callId: "busy-host"))
+            }) {
+                let system = SystemProbe()
+                let host = VoiceV4HostCall(verification: VoiceV4FixtureGuardian.verification,
+                                           system: Self.stubSystem(system), audio: Self.stubAudio())
+                host.retainIncoming(Self.signedOffer(callId: firstId, sessionId: Self.sessionId,
+                    key: key, to: Self.callee, createdAt: Self.nowMs()))
+                #expect(await Self.waitFor { system.count("report") == 1 })
+                host.retainIncoming(Self.signedOffer(callId: busyId, sessionId: Self.sessionId,
+                    key: key, to: Self.callee, createdAt: Self.nowMs()))
+                #expect(await Self.waitFor { probe.postedCount(callId: "busy-host", reason: "busy") == 1 })
+                #expect(probe.preparedCount(callId: "sdk", reason: "busy") == 1)
+                #expect(system.count("report") == 1)
+            }
+        }
+    }
+
+    @Test func relayKeyFailureHostCallSitePassesDeclinedThroughProductionBinding() async {
+        let probe = RejectProbe()
+        let rogueArmor = Self.fixtureTempArmor()
+        let callId = String(repeating: "d", count: 16) + String(repeating: "1", count: 16)
+        #expect(!rogueArmor.isEmpty)
+        await withPointer(Self.callee) {
+            await withProductionBinding(probe, sdkPrepare: { _, reason, completion in
+                probe.notePrepared("sdk|\(reason)")
+                completion(Self.preparedReject(reason, callId: "a1-1-host"))
+            }) {
+                let system = SystemProbe()
+                let host = VoiceV4HostCall(verification: VoiceV4FixtureGuardian.verification,
+                                           system: Self.stubSystem(system), audio: Self.stubAudio())
+                host.retainIncoming(Self.signedOffer(callId: callId, sessionId: Self.sessionId,
+                    key: Self.freshKey(), to: Self.callee, createdAt: Self.nowMs(), relayArmor: rogueArmor))
+                #expect(await Self.waitFor(10) { probe.postedCount(callId: "a1-1-host", reason: "declined") == 1 })
+                #expect(probe.preparedCount(callId: "sdk", reason: "declined") == 1)
+                #expect(system.count("report") == 0)
+            }
+        }
+    }
+
+    @Test func userDeclineHostCallSitePassesDeclinedThroughProductionBinding() async {
+        let probe = RejectProbe()
+        let callId = String(repeating: "d", count: 16) + String(repeating: "2", count: 16)
+        await withPointer(Self.callee) {
+            await withProductionBinding(probe, sdkPrepare: { _, reason, completion in
+                probe.notePrepared("sdk|\(reason)")
+                completion(Self.preparedReject(reason, callId: "user-decline-host"))
+            }) {
+                let system = SystemProbe()
+                let host = VoiceV4HostCall(verification: VoiceV4FixtureGuardian.verification,
+                                           system: Self.stubSystem(system), audio: Self.stubAudio())
+                host.retainIncoming(Self.signedOffer(callId: callId, sessionId: Self.sessionId,
+                    key: Self.freshKey(), to: Self.callee, createdAt: Self.nowMs()))
+                #expect(await Self.waitFor { system.count("report") == 1 })
+                host.systemEnded(callId: callId, sessionId: Self.sessionId, userDeclined: true)
+                #expect(await Self.waitFor { probe.postedCount(callId: "user-decline-host", reason: "declined") == 1 })
+                #expect(probe.preparedCount(callId: "sdk", reason: "declined") == 1)
+            }
+        }
+    }
+
+    @Test func killedProcessDeclineHostCallSitePassesDeclinedThroughProductionBinding() async {
+        let probe = RejectProbe()
+        let callId = String(repeating: "d", count: 16) + String(repeating: "3", count: 16)
+        await withPointer(Self.callee) {
+            await withProductionBinding(probe, sdkPrepare: { _, reason, completion in
+                probe.notePrepared("sdk|\(reason)")
+                completion(Self.preparedReject(reason, callId: "kill-path-host"))
+            }) {
+                let system = SystemProbe()
+                let host = VoiceV4HostCall(verification: VoiceV4FixtureGuardian.verification,
+                                           system: Self.stubSystem(system), audio: Self.stubAudio())
+                let key = Self.freshKey()
+                let offer = Self.signedOffer(callId: callId, sessionId: Self.sessionId, key: key,
+                                             to: Self.callee, createdAt: Self.nowMs())
+                VoiceV4PreconnectRejectSender.registerKillPathDecline(callId: callId, sessionId: Self.sessionId,
+                    endedBefore: false, nowMs: Self.nowMs())
+                host.receiveFetchedOffer(line: Self.envelopeLine(offer, key: key), armor: "stand-in",
+                    callId: callId, sessionId: Self.sessionId, decryptEoa: Self.callee)
+                #expect(await Self.waitFor { probe.postedCount(callId: "kill-path-host", reason: "declined") == 1 })
+                #expect(probe.preparedCount(callId: "sdk", reason: "declined") == 1)
+                #expect(system.count("report") == 0)
+            }
+        }
+    }
+
     /// The production seal of a pre-connect reject is `noPush: true`. The cases above replace the post,
     /// so the seal literal is checked in the product source of the sender, the same way as the S2 guard.
     @Test func theProductSealOfAPreconnectRejectIsNoPush() {
