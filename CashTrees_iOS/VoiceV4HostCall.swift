@@ -45,6 +45,11 @@ enum VoiceV4PeerEndRule {
 final class VoiceV4HostCall {
     static let shared = VoiceV4HostCall(verification: CashTrees_iOSApp.voiceV4Verification)
 
+    struct CallScreenIdentity: Equatable {
+        let tag: String
+        let address: String
+    }
+
     /// CallKit and the device media can be substituted together in the SI
     /// fixture. The host ledger, signer, bridge events and transports stay live.
     struct SystemIO {
@@ -126,6 +131,9 @@ final class VoiceV4HostCall {
         var transport: VoiceV4RelayTransport?
         var active = false
         var acceptSignature: String?
+        var verifiedTag = ""
+        var shortAddress = ""
+        var finished = false
         var clearOwnOffer: (() -> Void)?
         var fetchedOffer: (armor: String, line: String)?
         /// Callee accept held until both own listens are ready (relay announce §5.2).
@@ -175,16 +183,27 @@ final class VoiceV4HostCall {
     private var readyEoa: String?
     private let system: SystemIO
     private let relayIO: (String, String) -> VoiceV4RelayTransport.IO
+    private let updateVerifiedIdentity: (String, String, String, String) -> Void
+    private let fetchExactTag: (String, @escaping (String?) -> Void) -> Void
 
     init(verification: VoiceV4VerificationDependency,
          system: SystemIO = .callKit,
          audio: AudioIO = .device(),
          relayIO: @escaping (String, String) -> VoiceV4RelayTransport.IO = VoiceV4RelayTransport.liveIO,
-         ringingSender: VoiceV4RingingSender? = nil) {
+         ringingSender: VoiceV4RingingSender? = nil,
+         updateVerifiedIdentity: @escaping (String, String, String, String) -> Void = { callId, sessionId, tag, address in
+             BeamioVoipIncomingBootstrap.shared.callKit.updateVerifiedIdentity(
+                 callId: callId, sessionId: sessionId, tag: tag, shortAddress: address)
+         },
+         fetchExactTag: @escaping (String, @escaping (String?) -> Void) -> Void = { address, completion in
+             BeamioTagAddressLookup.fetchExactTag(for: address, completion: completion)
+         }) {
         self.verification = verification
         self.system = system
         self.audio = audio
         self.relayIO = relayIO
+        self.updateVerifiedIdentity = updateVerifiedIdentity
+        self.fetchExactTag = fetchExactTag
         self.answerFactory = VoiceV4HostAnswerFactory(verification: verification)
         self.ringingSender = ringingSender ?? VoiceV4RingingSender(verification: verification)
     }
@@ -384,6 +403,7 @@ final class VoiceV4HostCall {
 
     private func admitRinging(_ next: Call, offer: [String: Any], alreadyRinging: Bool) {
         call = next
+        refreshVerifiedIdentity(for: next)
         startDeadline(for: next)
         let sendRinging = { [weak self, weak next] in
             guard let self, let next else { return }
@@ -413,6 +433,29 @@ final class VoiceV4HostCall {
             }
         } else {
             sendRinging()
+        }
+    }
+
+    /// `admitRinging` is reached only after the V4 offer was authenticated. Keep the short address immediately and
+    /// apply an exact tag only if the same live call still owns the asynchronous lookup result.
+    private func refreshVerifiedIdentity(for next: Call) {
+        let callId = next.callId
+        let sessionId = next.sessionId
+        next.shortAddress = BeamioIncomingAddressFormat.short(next.peer)
+        updateVerifiedIdentity(callId, sessionId, "", next.shortAddress)
+        fetchExactTag(next.peer) { [weak self, weak next] tag in
+            DispatchQueue.main.async {
+                guard let self, let next,
+                      self.call === next,
+                      self.call?.callId == callId,
+                      self.call?.sessionId == sessionId,
+                      next.callId == callId,
+                      next.sessionId == sessionId,
+                      !next.finished,
+                      let tag, !tag.isEmpty else { return }
+                next.verifiedTag = tag
+                self.updateVerifiedIdentity(callId, sessionId, tag, next.shortAddress)
+            }
         }
     }
 
@@ -477,6 +520,13 @@ final class VoiceV4HostCall {
 
     func owns(callId: String, sessionId: String) -> Bool {
         call?.callId == callId && call?.sessionId == sessionId
+    }
+
+    func callScreenIdentity(callId: String, sessionId: String) -> CallScreenIdentity {
+        guard let call, !call.finished, call.callId == callId, call.sessionId == sessionId else {
+            return CallScreenIdentity(tag: "", address: "")
+        }
+        return CallScreenIdentity(tag: call.verifiedTag, address: call.shortAddress)
     }
 
     func answered(callId: String, sessionId: String) -> Bool {
@@ -769,6 +819,7 @@ final class VoiceV4HostCall {
     private func finish(_ call: Call, cause: VoiceV4RuntimeSession.Terminal?, endSystem: Bool = true,
                         fulfill: (() -> Void)? = nil) {
         guard self.call === call else { return }
+        call.finished = true
         BeamioConetChatModule.voiceV4MarkEnded(callId: call.callId, sessionId: call.sessionId)
         self.call = nil
         call.authorization.cancel()

@@ -4977,8 +4977,10 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 			answeredCallUUIDs.insert(action.callUUID)
 			clearStickyRingingSnapshot(callId: identity.callId)
 			configureAudioSessionForCall()
+			let displayIdentity = VoiceV4HostCall.shared.callScreenIdentity(
+				callId: identity.callId, sessionId: identity.sessionId)
 			BeamioInCallScreenModel.shared.begin(callId: identity.callId, sessionId: identity.sessionId,
-				tag: "", address: "")
+				tag: displayIdentity.tag, address: displayIdentity.address)
 			action.fulfill()
 			return
 		}
