@@ -16,7 +16,7 @@ fi
 # Fail-closed: the SDK directory is read from the project's own ConetChatSDK package reference, not from a fixed path.
 # Pin: the pushed SDK main. Its relay-key helpers are internal there; the host keeps its own failure code and key-id
 # lookup, and the full relay-key check stays inside the SDK's offer and accept verification (asserted below).
-pin_commit="797c044a4fd41944c26240fc3b0e167790393cba"
+pin_commit="1c8c03fcf126b3c33342fc204a5951e6ac4cea86"
 script_root="$(cd "$(dirname "$0")/.." && pwd -P)"
 pbxproj="$script_root/CashTrees_iOS.xcodeproj/project.pbxproj"
 if [[ ! -r "$pbxproj" ]]; then

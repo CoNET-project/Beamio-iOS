@@ -33,6 +33,11 @@ enum BeamioNativeVoiceSignaling {
 	}
 
 	private static let lock = NSLock()
+	/// Account that owned a call when it was established (offer `to`), by callId and by sessionId. It outlives
+	/// `forgetOffer`, so a late callback writes its ended marks for that account and never for whichever account is current.
+	/// An empty owner means two accounts used the same id: the call is then ambiguous and its marks stay unscoped.
+	private static var ownerBinding: [String: (owner: String, at: TimeInterval)] = [:]
+	private static let ownerBindingTTL: TimeInterval = 1200
 	private static var cacheByCallId: [String: BeamioVoiceOfferIdentity.Resolved] = [:]
 	private static var inFlightDecline: Set<String> = []
 	private static var inFlightAccept: Set<String> = []
@@ -63,6 +68,65 @@ enum BeamioNativeVoiceSignaling {
 	private static let remoteEndedKey = "beamio.voice.remoteEnded"
 	private static let remoteEndedTTL: TimeInterval = 1200
 
+	// MARK: - Account scoping of the ended marks
+	// A mark is written under `<owner>|<id>` when the call's account was fixed at establishment, so the same callId on another
+	// account never reads it. Reads also honour the unscoped keys, so marks written before this scoping (or for a call whose
+	// account is unknown or ambiguous) still drop a replay: nothing is cleared and the replay guard is not weakened.
+
+	private static func normalizedOwner(_ raw: String?) -> String {
+		(raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+	}
+
+	private static func scopedKey(_ owner: String, _ id: String) -> String { owner + "|" + id }
+
+	/// Caller holds `lock`.
+	private static func bindOwnerLocked(_ r: BeamioVoiceOfferIdentity.Resolved, alsoUnder alias: String? = nil) {
+		let owner = normalizedOwner(r.to)
+		guard !owner.isEmpty else { return }
+		let now = Date().timeIntervalSince1970
+		ownerBinding = ownerBinding.filter { now - $0.value.at <= ownerBindingTTL }
+		var ids = [r.callId, r.sessionId]
+		if let alias { ids.append(alias) }
+		for id in ids where !id.isEmpty {
+			if let prior = ownerBinding[id], prior.owner != owner { ownerBinding[id] = ("", now) }
+			else { ownerBinding[id] = (owner, now) }
+		}
+	}
+
+	/// Caller holds `lock`. The account fixed for this call, or "" when unknown or ambiguous.
+	private static func boundOwnerLocked(callId: String, sessionId: String, explicit: String?) -> String {
+		let e = normalizedOwner(explicit)
+		if !e.isEmpty { return e }
+		let now = Date().timeIntervalSince1970
+		for id in [callId, sessionId] where !id.isEmpty {
+			if let b = ownerBinding[id], now - b.at <= ownerBindingTTL { return b.owner }
+		}
+		if let a = activeCall, a.offer.callId == callId || (!sessionId.isEmpty && a.offer.sessionId == sessionId) {
+			return normalizedOwner(a.localEoa)
+		}
+		return ""
+	}
+
+	/// Keys to write: scoped when the owner is fixed, otherwise the legacy unscoped ids.
+	private static func writeKeys(_ ids: [String], owner: String) -> [String] {
+		ids.filter { !$0.isEmpty }.map { owner.isEmpty ? $0 : scopedKey(owner, $0) }
+	}
+
+	/// Keys a read matches: the unscoped ids plus the owner's scoped ids.
+	private static func readKeys(_ ids: [String], owner: String) -> [String] {
+		let base = ids.filter { !$0.isEmpty }
+		return owner.isEmpty ? base : base + base.map { scopedKey(owner, $0) }
+	}
+
+	/// Owner for a read: the call's own account when known, else the account that is current now (a new offer is for it).
+	private static func readOwner(callId: String, sessionId: String, explicit: String?) -> String {
+		let current = normalizedOwner(BeamioNativeAccountPointer.get())
+		lock.lock()
+		defer { lock.unlock() }
+		let bound = boundOwnerLocked(callId: callId, sessionId: sessionId, explicit: explicit)
+		return bound.isEmpty ? current : bound
+	}
+
 	/// Caller holds `lock`.
 	private static func loadRemoteEnded(now: Date) -> [String: TimeInterval] {
 		let raw = UserDefaults.standard.dictionary(forKey: remoteEndedKey) as? [String: TimeInterval] ?? [:]
@@ -70,36 +134,31 @@ enum BeamioNativeVoiceSignaling {
 		return raw.filter { $0.value >= cutoff }
 	}
 
-	static func wasRemoteEnded(callId: String, sessionId: String) -> Bool {
-		remoteEndedAgeSeconds(callId: callId, sessionId: sessionId) != nil
+	static func wasRemoteEnded(callId: String, sessionId: String, owner: String? = nil) -> Bool {
+		remoteEndedAgeSeconds(callId: callId, sessionId: sessionId, owner: owner) != nil
 	}
 
 	/// Seconds since `markRemoteEnded` for this call/session, or `nil` if not marked /
 	/// expired. Soft FG uses a short window so history dumps of old ends soft-skip
 	/// (no CallKit flash), while a close end-before-offer race (~seconds) can soft-allow.
-	static func remoteEndedAgeSeconds(callId: String, sessionId: String) -> TimeInterval? {
+	static func remoteEndedAgeSeconds(callId: String, sessionId: String, owner: String? = nil) -> TimeInterval? {
+		let who = readOwner(callId: callId, sessionId: sessionId, explicit: owner)
 		lock.lock()
 		defer { lock.unlock() }
 		let now = Date()
 		let map = loadRemoteEnded(now: now)
-		var stamped: TimeInterval?
-		if !callId.isEmpty, let d = map[callId] {
-			stamped = d
-		}
-		if !sessionId.isEmpty, let d = map[sessionId] {
-			if stamped == nil || d > stamped! { stamped = d }
-		}
+		let stamped = readKeys([callId, sessionId], owner: who).compactMap { map[$0] }.max()
 		guard let stamped else { return nil }
 		return max(0, now.timeIntervalSince1970 - stamped)
 	}
 
-	private static func markRemoteEnded(callId: String, sessionId: String) {
-		markStrictEnded(callId: callId, sessionId: sessionId)
+	private static func markRemoteEnded(callId: String, sessionId: String, owner: String? = nil) {
+		markStrictEnded(callId: callId, sessionId: sessionId, owner: owner)
 		lock.lock()
 		let now = Date()
+		let who = boundOwnerLocked(callId: callId, sessionId: sessionId, explicit: owner)
 		var map = loadRemoteEnded(now: now)
-		if !callId.isEmpty { map[callId] = now.timeIntervalSince1970 }
-		if !sessionId.isEmpty { map[sessionId] = now.timeIntervalSince1970 }
+		for k in writeKeys([callId, sessionId], owner: who) { map[k] = now.timeIntervalSince1970 }
 		UserDefaults.standard.set(map, forKey: remoteEndedKey)
 		lock.unlock()
 	}
@@ -118,13 +177,13 @@ enum BeamioNativeVoiceSignaling {
 		return raw.filter { $0.value >= cutoff }
 	}
 
-	static func markLocallyEnded(callId: String, sessionId: String) {
-		markStrictEnded(callId: callId, sessionId: sessionId)
+	static func markLocallyEnded(callId: String, sessionId: String, owner: String? = nil) {
+		markStrictEnded(callId: callId, sessionId: sessionId, owner: owner)
 		lock.lock()
 		let now = Date()
+		let who = boundOwnerLocked(callId: callId, sessionId: sessionId, explicit: owner)
 		var map = loadLocallyEnded(now: now)
-		if !callId.isEmpty { map[callId] = now.timeIntervalSince1970 }
-		if !sessionId.isEmpty { map[sessionId] = now.timeIntervalSince1970 }
+		for k in writeKeys([callId, sessionId], owner: who) { map[k] = now.timeIntervalSince1970 }
 		UserDefaults.standard.set(map, forKey: locallyEndedKey)
 		lock.unlock()
 	}
@@ -144,33 +203,35 @@ enum BeamioNativeVoiceSignaling {
 		return "[" + q(c) + "," + q(s) + "]"
 	}
 
-	static func markStrictEnded(callId: String, sessionId: String) {
+	static func markStrictEnded(callId: String, sessionId: String, owner: String? = nil) {
 		guard let key = strictEndedKeyString(callId: callId, sessionId: sessionId) else { return }
 		lock.lock()
 		defer { lock.unlock() }
 		let now = Date().timeIntervalSince1970
+		let who = boundOwnerLocked(callId: callId, sessionId: sessionId, explicit: owner)
 		var map = (UserDefaults.standard.dictionary(forKey: strictEndedKey) as? [String: TimeInterval] ?? [:])
 		map = map.filter { now - $0.value <= strictEndedTTL }
-		map[key] = now
+		map[who.isEmpty ? key : scopedKey(who, key)] = now
 		UserDefaults.standard.set(map, forKey: strictEndedKey)
 	}
 
 	/// True when the strict composite key was ended within its window. Never true for an empty sessionId.
-	static func wasStrictEnded(callId: String, sessionId: String) -> Bool {
+	static func wasStrictEnded(callId: String, sessionId: String, owner: String? = nil) -> Bool {
 		guard let key = strictEndedKeyString(callId: callId, sessionId: sessionId) else { return false }
+		let who = readOwner(callId: callId, sessionId: sessionId, explicit: owner)
 		lock.lock()
 		defer { lock.unlock() }
 		let now = Date().timeIntervalSince1970
-		guard let t = (UserDefaults.standard.dictionary(forKey: strictEndedKey) as? [String: TimeInterval])?[key] else { return false }
-		return now - t <= strictEndedTTL
+		let map = (UserDefaults.standard.dictionary(forKey: strictEndedKey) as? [String: TimeInterval]) ?? [:]
+		return readKeys([key], owner: who).contains { k in map[k].map { now - $0 <= strictEndedTTL } ?? false }
 	}
 
-	static func wasLocallyEnded(callId: String, sessionId: String) -> Bool {
+	static func wasLocallyEnded(callId: String, sessionId: String, owner: String? = nil) -> Bool {
+		let who = readOwner(callId: callId, sessionId: sessionId, explicit: owner)
 		lock.lock()
 		defer { lock.unlock() }
 		let map = loadLocallyEnded(now: Date())
-		return (!callId.isEmpty && map[callId] != nil)
-			|| (!sessionId.isEmpty && map[sessionId] != nil)
+		return readKeys([callId, sessionId], owner: who).contains { map[$0] != nil }
 	}
 
 	// MARK: - Incoming ring time (tells a system timeout from a Decline)
@@ -517,6 +578,7 @@ enum BeamioNativeVoiceSignaling {
 		if !resolved.sessionId.isEmpty {
 			cacheByCallId[resolved.sessionId] = resolved
 		}
+		bindOwnerLocked(resolved)
 		// A busy reject that waited for this offer goes out now, during our call.
 		let waitingBusy = resolved.answerable
 			? busyRejects.offerResolved(callId: resolved.callId, sessionId: resolved.sessionId)
@@ -562,6 +624,7 @@ enum BeamioNativeVoiceSignaling {
 		guard !alias.isEmpty else { return }
 		lock.lock()
 		cacheByCallId[alias] = resolved
+		bindOwnerLocked(resolved, alsoUnder: alias)
 		lock.unlock()
 	}
 

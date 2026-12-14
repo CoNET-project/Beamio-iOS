@@ -365,14 +365,14 @@ final class VoiceV4HostCall {
             let code = self.verification.verifyOfferFailureCode(offer, eoa, nowMs)
             DispatchQueue.main.async {
                 // A later soft offer or an ended call must not still ring this one.
-                if BeamioNativeVoiceSignaling.wasLocallyEnded(callId: callId, sessionId: sessionId)
-                    || BeamioNativeVoiceSignaling.wasStrictEnded(callId: callId, sessionId: sessionId) {
+                if BeamioNativeVoiceSignaling.wasLocallyEnded(callId: callId, sessionId: sessionId, owner: eoa)
+                    || BeamioNativeVoiceSignaling.wasStrictEnded(callId: callId, sessionId: sessionId, owner: eoa) {
                     return
                 }
                 if let code, code == VoiceV4Admission.relayKeyCheckFailed {
                     // A1-1: relay check failed — no CallKit, no host call cache; I-6 declined once (deduped).
                     VoiceV4PreconnectRejectSender.sendOnce(offer: offer, reason: "declined")
-                    BeamioNativeVoiceSignaling.markLocallyEnded(callId: callId, sessionId: sessionId)
+                    BeamioNativeVoiceSignaling.markLocallyEnded(callId: callId, sessionId: sessionId, owner: eoa)
                     return
                 }
                 if code != nil { return } // other verify failures stay silent (no ring)
@@ -390,9 +390,9 @@ final class VoiceV4HostCall {
             self.ringingSender.sendIfNeeded(offer: offer) { [weak self, weak next] in
                 guard let self, let next, self.call === next, !next.started,
                       !BeamioBusyLedger.shared.ringingSilenced(callId: next.callId, sessionId: next.sessionId),
-                      !BeamioNativeVoiceSignaling.wasRemoteEnded(callId: next.callId, sessionId: next.sessionId),
-                      !BeamioNativeVoiceSignaling.wasLocallyEnded(callId: next.callId, sessionId: next.sessionId),
-                      !BeamioNativeVoiceSignaling.wasStrictEnded(callId: next.callId, sessionId: next.sessionId),
+                      !BeamioNativeVoiceSignaling.wasRemoteEnded(callId: next.callId, sessionId: next.sessionId, owner: next.eoa),
+                      !BeamioNativeVoiceSignaling.wasLocallyEnded(callId: next.callId, sessionId: next.sessionId, owner: next.eoa),
+                      !BeamioNativeVoiceSignaling.wasStrictEnded(callId: next.callId, sessionId: next.sessionId, owner: next.eoa),
                       Self.now() < next.deadline else { return false }
                 return true
             }
@@ -449,16 +449,16 @@ final class VoiceV4HostCall {
     /// The ring guards shared before admitting an incoming offer. Consumes a held cancel that matches this offer.
     private func mayRing(_ next: Call) -> Bool {
         call == nil
-            && !BeamioNativeVoiceSignaling.wasStrictEnded(callId: next.callId, sessionId: next.sessionId)
-            && !BeamioNativeVoiceSignaling.wasLocallyEnded(callId: next.callId, sessionId: next.sessionId)
+            && !BeamioNativeVoiceSignaling.wasStrictEnded(callId: next.callId, sessionId: next.sessionId, owner: next.eoa)
+            && !BeamioNativeVoiceSignaling.wasLocallyEnded(callId: next.callId, sessionId: next.sessionId, owner: next.eoa)
             && !takePendingCancel(next)
     }
 
     /// A busy reply is owed only for a live offer: not ended, not locally ended, and not cancelled by its caller first.
     /// Unlike `mayRing`, this never consumes a held cancel.
     private func mayAnswerBusy(_ next: Call) -> Bool {
-        guard !BeamioNativeVoiceSignaling.wasStrictEnded(callId: next.callId, sessionId: next.sessionId),
-              !BeamioNativeVoiceSignaling.wasLocallyEnded(callId: next.callId, sessionId: next.sessionId)
+        guard !BeamioNativeVoiceSignaling.wasStrictEnded(callId: next.callId, sessionId: next.sessionId, owner: next.eoa),
+              !BeamioNativeVoiceSignaling.wasLocallyEnded(callId: next.callId, sessionId: next.sessionId, owner: next.eoa)
         else { return false }
         let key = Self.cancelKey(callId: next.callId, sessionId: next.sessionId)
         guard let held = pendingCancels[key], held.from == next.peer else { return true }
@@ -784,7 +784,7 @@ final class VoiceV4HostCall {
         fulfill?()
         if call.started { system.deactivateAudio() }
 
-        BeamioNativeVoiceSignaling.markStrictEnded(callId: call.callId, sessionId: call.sessionId)
+        BeamioNativeVoiceSignaling.markStrictEnded(callId: call.callId, sessionId: call.sessionId, owner: call.eoa)
         call.transport?.stop(notifyPeer: cause == .localHangup && call.active && Self.current(call.eoa))
         call.clearOwnOffer?()
         if call.role == .callee { answerFactory.reset() }
