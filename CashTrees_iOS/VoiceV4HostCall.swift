@@ -131,6 +131,7 @@ final class VoiceV4HostCall {
         var transport: VoiceV4RelayTransport?
         var active = false
         var acceptSignature: String?
+        let ringingTitleGeneration = UUID()
         var verifiedTag = ""
         var shortAddress = ""
         var finished = false
@@ -191,9 +192,9 @@ final class VoiceV4HostCall {
          audio: AudioIO = .device(),
          relayIO: @escaping (String, String) -> VoiceV4RelayTransport.IO = VoiceV4RelayTransport.liveIO,
          ringingSender: VoiceV4RingingSender? = nil,
-         updateVerifiedIdentity: @escaping (String, String, String, String) -> Void = { callId, sessionId, tag, address in
-             BeamioVoipIncomingBootstrap.shared.callKit.updateVerifiedIdentity(
-                 callId: callId, sessionId: sessionId, tag: tag, shortAddress: address)
+         updateVerifiedIdentity: @escaping (String, String, String, String) -> Void = { callId, sessionId, _, _ in
+             BeamioVoipIncomingBootstrap.shared.callKit.refreshVerifiedV4RingingTitle(
+                 callId: callId, sessionId: sessionId)
          },
          fetchExactTag: @escaping (String, @escaping (String?) -> Void) -> Void = { address, completion in
              BeamioTagAddressLookup.fetchExactTag(for: address, completion: completion)
@@ -522,6 +523,23 @@ final class VoiceV4HostCall {
         call?.callId == callId && call?.sessionId == sessionId
     }
 
+    func ringingTitleGeneration(callId: String, sessionId: String, owner: String) -> UUID? {
+        guard let call, call.role == .callee, call.callId == callId, call.sessionId == sessionId,
+              call.eoa == owner, !call.finished, !call.started, call.authorization.isValid(),
+              Self.current(owner), Self.now() < call.deadline else { return nil }
+        return call.ringingTitleGeneration
+    }
+
+    // During ringing, the live Call object is the generation. Unlock generation starts only on answer.
+    func verifiedRingingTitle(callId: String, sessionId: String, owner: String, generation: UUID) -> CallScreenIdentity? {
+        guard let call, ringingTitleGeneration(callId: callId, sessionId: sessionId, owner: owner) == generation,
+              !BeamioNativeVoiceSignaling.wasRemoteEnded(callId: callId, sessionId: sessionId, owner: owner),
+              !BeamioNativeVoiceSignaling.wasLocallyEnded(callId: callId, sessionId: sessionId, owner: owner),
+              !BeamioNativeVoiceSignaling.wasStrictEnded(callId: callId, sessionId: sessionId, owner: owner)
+        else { return nil }
+        return CallScreenIdentity(tag: call.verifiedTag, address: call.shortAddress)
+    }
+
     func callScreenIdentity(callId: String, sessionId: String) -> CallScreenIdentity {
         guard let call, !call.finished, call.callId == callId, call.sessionId == sessionId else {
             return CallScreenIdentity(tag: "", address: "")
@@ -589,9 +607,11 @@ final class VoiceV4HostCall {
                 guard let event = payload["event"] as? [String: Any], event["type"] as? String == "ack",
                       OfferV4Verifier.integer(event["reqId"]) == Int64(id) else { return }
                 DispatchQueue.main.async {
-                    guard let self, let call, self.call === call, self.pending(call, matching: command),
+                    guard let self, let call, self.call === call, call.matches(command),
                           call.unlockInFlight == id else { return }
+                    // A matching reply ends this attempt even if authorization is no longer current.
                     call.unlockInFlight = nil
+                    guard self.pending(call, matching: command) else { return }
                     var ack = event
                     ack["generation"] = generation
                     if event["ok"] as? Bool == true, var result = event["result"] as? [String: Any] {
