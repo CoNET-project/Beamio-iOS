@@ -164,6 +164,69 @@ final class VoiceV4RelayTransport {
     }
 
     private let session: VoiceV4RuntimeSession
+    // Bounded caps-hole state: three optional UInt32 marks, no arrays or buffers.
+    private var capsPendingSeq: UInt32?
+    private var capsLastDeclaredSeq: UInt32?
+    private var capsAudioHighWater: UInt32?
+
+    private func capsGateOpen(channel: String) -> Bool {
+        running && announcedActive && session.active && session.role == .caller && channel == "cv"
+    }
+
+    // Declares a hole only from an authenticated, exact voice_media_caps_v1 kind-2 blob.
+    private func noteCapsMetadata(_ object: [String: Any], channel: String, nowMs: Int64) {
+        guard capsGateOpen(channel: channel), object.count == 2,
+              let t = object["t"] as? String, t == "c",
+              let d = object["d"] as? String, d.utf8.count <= 12_000,
+              let blob = Data(base64Encoded: d), blob.base64EncodedString() == d,
+              let offer = session.offer["cv"] as? [String: Any],
+              let sid = offer["sid"] as? String, let key = offer["key"] as? String,
+              let decoded = BeamioVoiceV4.decodeRelayBlob(blob: blob, sid: sid, keyBase64: key, channel: channel),
+              decoded.sid == sid, decoded.channel == channel, decoded.role == 1, decoded.kind == 2,
+              decoded.sequence >= 1, decoded.sequence < UInt32.max,
+              capsLastDeclaredSeq.map({ decoded.sequence > $0 }) ?? true,
+              capsAudioHighWater.map({ decoded.sequence > $0 }) ?? true,
+              let ev = session.accept["ev"] as? [String: Any], let evSid = ev["sid"] as? String,
+              Self.isLowerHex32(session.callId), Self.isLowerHex32(evSid),
+              Self.capsPayloadMatches(decoded.payload, callId: session.callId, sessionId: evSid, nowMs: nowMs)
+        else { return }
+        capsLastDeclaredSeq = decoded.sequence
+        capsPendingSeq = decoded.sequence
+    }
+
+    // Emits exactly one bracket for declared N when audio N+1 follows audio N-1; any audio >= N expires N.
+    private func bracketCapsHoleIfNeeded(channel: String, kind: UInt8, sequence: UInt32) {
+        guard kind == 0, capsGateOpen(channel: channel) else { return }
+        var hole: UInt32?
+        if let n = capsPendingSeq, sequence >= n {
+            capsPendingSeq = nil
+            let priorOK = capsAudioHighWater.map({ $0 < UInt32.max && $0 + 1 == n }) ?? false
+            if priorOK, n < UInt32.max, sequence == n + 1 { hole = n }
+        }
+        if capsAudioHighWater.map({ sequence > $0 }) ?? true { capsAudioHighWater = sequence }
+        if let n = hole { onEvent(.nonAudio(sequence: n)) }
+    }
+
+    private static func isLowerHex32(_ s: String) -> Bool {
+        let u = Array(s.utf8)
+        return u.count == 32 && u.allSatisfy { ($0 >= 48 && $0 <= 57) || ($0 >= 97 && $0 <= 102) }
+    }
+
+    // Reconstitutes the exact canonical payload; the only free field is an in-window integer timestamp.
+    private static func capsPayloadMatches(_ payload: Data, callId: String, sessionId: String, nowMs: Int64) -> Bool {
+        let head = "{\"type\":\"voice_media_caps_v1\",\"callId\":\"\(callId)\",\"sessionId\":\"\(sessionId)\",\"video\":2,\"timestamp\":"
+        let headBytes = Array(head.utf8)
+        let bytes = [UInt8](payload)
+        guard bytes.count > headBytes.count + 1, bytes.count <= headBytes.count + 20,
+              bytes.starts(with: headBytes), bytes.last == UInt8(ascii: "}") else { return false }
+        let digits = Array(bytes[headBytes.count..<(bytes.count - 1)])
+        guard digits.allSatisfy({ $0 >= 48 && $0 <= 57 }), digits.count == 1 || digits[0] != 48,
+              let ts = Int64(String(decoding: digits, as: UTF8.self)) else { return false }
+        let low = nowMs.subtractingReportingOverflow(60_000)
+        let high = nowMs.addingReportingOverflow(5_000)
+        guard !low.overflow, !high.overflow, ts >= low.partialValue, ts <= high.partialValue else { return false }
+        return bytes == Array((head + String(ts) + "}").utf8)
+    }
     private let io: IO
     private let onEvent: (Event) -> Void
     private let deadlineMs: Int64
@@ -489,8 +552,11 @@ final class VoiceV4RelayTransport {
             announceActive()
             return
         }
-        guard listeners[channel]?.ready == true,
-              let event = session.receiveSSE(object, channel: channel, nowMs: now) else { return }
+        guard listeners[channel]?.ready == true else { return }
+        guard let event = session.receiveSSE(object, channel: channel, nowMs: now) else {
+            noteCapsMetadata(object, channel: channel, nowMs: now)
+            return
+        }
         listeners[channel]?.lastFrameMs = now
         listenAttempts[channel] = 0
         switch event {
@@ -503,8 +569,11 @@ final class VoiceV4RelayTransport {
             gate.notePeerReady()
             openProbesIfAllowed()
             announceActive()
-        case .media(_, let kind, let sequence, let payload):
-            if announcedActive { onEvent(.media(kind: kind, sequence: sequence, payload: payload)) }
+        case .media(let channel, let kind, let sequence, let payload):
+            if announcedActive {
+                bracketCapsHoleIfNeeded(channel: channel, kind: kind, sequence: sequence)
+                onEvent(.media(kind: kind, sequence: sequence, payload: payload))
+            }
         case .ended(let channel, let sequence):
             if channel == incoming.first { onEvent(.nonAudio(sequence: sequence)) }
             onEvent(.terminal(.authenticatedPeerEnd))
