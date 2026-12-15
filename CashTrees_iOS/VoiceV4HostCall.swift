@@ -713,10 +713,22 @@ final class VoiceV4HostCall {
               let session = VoiceV4RuntimeSession(role: call.role, offer: call.offer,
                   accept: accept, eoa: call.eoa, generation: generation, nowMs: Self.now(),
                   verification: verification) else { return false }
+        var callerListenPick: [String: String] = [:]
+        if call.role == .caller {
+            guard self.call === call, call.generation == generation,
+                  let cvOffer = call.offer["cv"] as? [String: Any],
+                  let cVOffer = call.offer["cV"] as? [String: Any],
+                  let cvArmor = cvOffer["relayArmor"] as? String,
+                  let cVArmor = cVOffer["relayArmor"] as? String,
+                  let cvKey = VoiceV4RelayKeyIds.keyID(for: cvArmor), !cvKey.isEmpty,
+                  let cVKey = VoiceV4RelayKeyIds.keyID(for: cVArmor), !cVKey.isEmpty
+            else { return false }
+            callerListenPick = ["cv": cvKey, "cV": cVKey]
+        }
         let transport = VoiceV4RelayTransport(session: session, deadlineMs: call.deadline,
             io: relayIO(call.eoa, call.peer),
             announced: call.role == .caller ? Self.acceptRelays(accept) : [:],
-            listenPick: call.role == .callee ? Self.acceptRelays(accept) : [:],
+            listenPick: call.role == .callee ? Self.acceptRelays(accept) : callerListenPick,
             onOwnListensReady: { [weak self, weak call] in
                 guard let self, let call, self.call === call, let pending = call.pendingAccept else { return }
                 call.pendingAccept = nil

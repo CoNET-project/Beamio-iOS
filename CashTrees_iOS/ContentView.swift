@@ -270,6 +270,7 @@ final class CashTreesWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegat
     private let voiceV4EphemeralBridge = VoiceV4EphemeralBridge()
     private lazy var voiceV4OfferFactory = VoiceV4HostOfferFactory(
         ledger: voiceV4OfferLedger, verification: CashTrees_iOSApp.voiceV4Verification)
+    private var imageDocument = ChatImageDocument()
     private var voiceV4Page = UUID()
     private var boundVoiceV4DocumentId: String?
 
@@ -897,6 +898,8 @@ final class CashTreesWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegat
     }
 
     private func resetVoiceV4Document() {
+        imageDocument.invalidate()
+        imageDocument = ChatImageDocument()
         voiceV4Page = UUID()
         boundVoiceV4DocumentId = nil
         VoiceV4HostCall.shared.pageGone()
@@ -1443,7 +1446,7 @@ final class CashTreesWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegat
               window.webkit.messageHandlers[H].postMessage({
                 action:'chatModuleCommand',
                 command:command,
-                voiceV4DocumentId:command.generation===undefined?null:voiceV4DocumentId
+                voiceV4DocumentId:command.generation===undefined&&command.type!=='chatImageUpload'?null:voiceV4DocumentId
               });
             },
             endSystemCall:function(payload){
@@ -2167,6 +2170,23 @@ final class CashTreesWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegat
                 guard voiceDocument != nil else { return }
                 VoiceV4HostCall.shared.unlock(command) { ack in
                     replyVoiceV4(["action": "chatModuleEvent", "event": ack])
+                }
+                return
+            }
+            if command["type"] as? String == "chatImageUpload" {
+                guard let document=voiceDocument, currentDocumentPasscodeProxy() != nil,
+                      PasscodeCommandWhitelist.refusal(for:command)==nil,
+                      let rid=command["reqId"] as? Int else {return}
+                let scope=imageDocument
+                DispatchQueue.global(qos:.userInitiated).async { [weak self] in
+                    BeamioConetChatModule.handleImageUpload(command,document:scope) { [weak self] payload in
+                        DispatchQueue.main.async {
+                            guard let self, self.imageDocument === scope,
+                                  let ack=payload["event"] as? [String:Any], ack["type"] as? String == "ack",
+                                  ack["reqId"] as? Int == rid else {return}
+                            self.dispatchIOSBridgeJsonToWeb(payload,voiceDocument:document)
+                        }
+                    }
                 }
                 return
             }
