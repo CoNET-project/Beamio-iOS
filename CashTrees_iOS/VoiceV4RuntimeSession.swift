@@ -8,9 +8,10 @@ final class VoiceV4RuntimeSession {
     enum Role { case caller, callee }
     enum Terminal: String { case authenticatedPeerEnd = "authenticated_peer_end", localHangup = "local_hangup", connectionLost = "connection_lost" }
     enum Input: Equatable {
-        case media(channel: String, kind: UInt8, sequence: UInt32, payload: Data)
+        case media(channel: String, kind: UInt8, sequence: UInt32, captureMs: UInt64, payload: Data)
         case ready(channel: String, relays: BeamioVoiceV4.ReadyRelays, sequence: UInt32)
         case ended(channel: String, sequence: UInt32)
+        case unsignedControl(channel: String, text: String)
     }
 
     let role: Role
@@ -137,14 +138,18 @@ final class VoiceV4RuntimeSession {
               let decoded = receiver.receiveSSE(event, nowMs: nowMs) else { return nil }
         lock.lock(); defer { lock.unlock() }
         guard terminal == nil else { return nil }
+        // Baseline 8ade657e: unsigned caps returned nil before `lastPeerMs = nowMs`, so caps never count as liveness.
+        if case .unsignedControl(let text) = decoded { return .unsignedControl(channel: channel, text: text) }
         lastPeerMs = nowMs
         switch decoded {
         case .ready(let relays, let sequence):
             peerReady.insert(channel)
             activateIfReady(nowMs: nowMs)
             return .ready(channel: channel, relays: relays, sequence: sequence)
-        case .media(let kind, let sequence, let payload):
-            return isActive ? .media(channel: channel, kind: kind, sequence: sequence, payload: payload) : nil
+        case .media(let kind, let sequence, let captureMs, let payload):
+            return isActive ? .media(channel: channel, kind: kind, sequence: sequence, captureMs: captureMs, payload: payload) : nil
+        case .unsignedControl:
+            return nil
         case .end(let sequence):
             terminal = .authenticatedPeerEnd
             isActive = false
@@ -243,7 +248,7 @@ final class VoiceV4RuntimeSession {
     }
 
     func sealMedia(_ payload: Data, kind: UInt8, channel: String, nowMs: Int64) -> Data? {
-        guard kind <= 1, (kind == 0) == channel.hasSuffix("v"),
+        guard kind <= 2, (kind == 1) != channel.hasSuffix("v"),
               let peerChannel = peerChannel(channel),
               let locator = Self.locator(peerChannel),
               let key = Self.key(peerChannel, "key"),

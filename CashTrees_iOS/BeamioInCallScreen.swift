@@ -20,9 +20,13 @@ final class BeamioInCallScreenModel: ObservableObject {
 	static let shared = BeamioInCallScreenModel()
 
 	/// A shell-answered call is connected.
-	@Published private(set) var live = false
+	@Published private(set) var live = false {
+		didSet { refreshOrientation(source: "live") }
+	}
 	/// The call screen is on top of the WebView.
-	@Published var presented = false
+	@Published var presented = false {
+		didSet { refreshOrientation(source: "presented") }
+	}
 	/// True while the dedicated InCall `UIWindow` is showing (ContentView
 	/// skips its duplicate full-screen overlay to avoid double chrome).
 	@Published private(set) var externalHostActive = false
@@ -37,9 +41,13 @@ final class BeamioInCallScreenModel: ObservableObject {
 	@Published private(set) var muted = false
 	@Published private(set) var speakerOn = false
 	/// This party pressed FaceTime and is capturing/uplinking local video.
-	@Published private(set) var localVideoOn = false
+	@Published private(set) var localVideoOn = false {
+		didSet { refreshOrientation(source: "localVideoOn") }
+	}
 	/// Peer announced FaceTime uplink (control frame) and/or we have a remote JPEG.
-	@Published private(set) var remoteVideoOn = false
+	@Published private(set) var remoteVideoOn = false {
+		didSet { refreshOrientation(source: "remoteVideoOn") }
+	}
 	@Published private(set) var remoteVideoImage: UIImage?
 	/// English camera / FaceTime error; cleared on success or call end.
 	@Published private(set) var videoError: String?
@@ -448,6 +456,18 @@ final class BeamioInCallScreenModel: ObservableObject {
 		cancelSurfaceRetries()
 	}
 
+	/// Keeps the iPhone orientation mask in step with the call page (see BeamioInCallOrientation).
+	private func refreshOrientation(source: String) {
+		BeamioInCallOrientation.refresh(
+			live: live,
+			presented: presented,
+			localVideoOn: localVideoOn,
+			remoteVideoOn: remoteVideoOn,
+			scene: preferredWindowScene(),
+			source: source
+		)
+	}
+
 	// MARK: Dedicated InCall UIWindow
 
 	/// Prefer the foreground scene; fall back to any connected scene so we can
@@ -671,6 +691,9 @@ final class BeamioInCallScreenModel: ObservableObject {
 		videoError = nil
 		let cid = callId
 		let sid = sessionId
+		BeamioInCallVideoCapture.shared.onPixelFrame = { pixel in
+			VoiceV4HostCall.shared.sendVideoPixelBuffer(pixel)
+		}
 		BeamioInCallVideoCapture.shared.onJpegFrame = { jpeg, w, h in
 			BeamioNativeVoiceChannel.shared.sendVideoJpegFrame(jpeg, width: w, height: h)
 		}
@@ -681,6 +704,7 @@ final class BeamioInCallScreenModel: ObservableObject {
 			self.videoError =
 				"Camera did not start in time. Check Camera permission for Beamio in Settings and try FaceTime again."
 			BeamioInCallVideoCapture.shared.onJpegFrame = nil
+			BeamioInCallVideoCapture.shared.onPixelFrame = nil
 			BeamioInCallVideoCapture.shared.stop()
 			NSLog("[BeamioInCall] FaceTime start timeout callId=%@", cid)
 		}
@@ -706,6 +730,7 @@ final class BeamioInCallScreenModel: ObservableObject {
 				case .failure(let error):
 					self.localVideoOn = false
 					BeamioInCallVideoCapture.shared.onJpegFrame = nil
+					BeamioInCallVideoCapture.shared.onPixelFrame = nil
 					BeamioInCallVideoCapture.shared.stop()
 					let message = (error as? LocalizedError)?.errorDescription
 						?? "Camera access is required for FaceTime. Enable Camera for Beamio in Settings and try again."
@@ -722,6 +747,7 @@ final class BeamioInCallScreenModel: ObservableObject {
 		videoToggleBusy = false
 		if BeamioInCallVideoCapture.instantiated {
 			BeamioInCallVideoCapture.shared.onJpegFrame = nil
+			BeamioInCallVideoCapture.shared.onPixelFrame = nil
 		BeamioInCallVideoCapture.shared.stop(waitUntilStopped: waitForStop)
 		}
 		guard wasOn else { return }
@@ -797,6 +823,13 @@ struct BeamioInCallScreen: View {
 	@ObservedObject var model: BeamioInCallScreenModel
 	/// When peer video fills the background, tools (from @tag down) can collapse to the bottom.
 	@State private var toolsExpanded = true
+	@Environment(\.verticalSizeClass) private var verticalSizeClass
+
+	/// Vertical gap or padding: the regular value in portrait, the compact value when the phone is landscape
+	/// (compact vertical size class). Only spacing changes; sizes, colours, text and elements do not.
+	private func spacing(_ regular: CGFloat, _ compact: CGFloat) -> CGFloat {
+		verticalSizeClass == .compact ? compact : regular
+	}
 
 	private var title: String {
 		if !model.tag.isEmpty { return model.tag }
@@ -828,9 +861,17 @@ struct BeamioInCallScreen: View {
 					// the layout and push the self-view PiP off the right edge.
 					Color.clear
 						.overlay(
-							Image(uiImage: remote)
-								.resizable()
-								.scaledToFill()
+							Group {
+								if remote.size.width > remote.size.height {
+									Image(uiImage: remote)
+										.resizable()
+										.scaledToFit()
+								} else {
+									Image(uiImage: remote)
+										.resizable()
+										.scaledToFill()
+								}
+							}
 						)
 						.clipped()
 						.accessibilityLabel("Remote video")
@@ -887,10 +928,10 @@ struct BeamioInCallScreen: View {
 
 				if hasPeerVideoBackground && !toolsExpanded {
 					collapsedToolsBar
-						.padding(.bottom, 28)
+						.padding(.bottom, spacing(28, 12))
 				} else {
 					callToolsPanel
-						.padding(.bottom, 28)
+						.padding(.bottom, spacing(28, 12))
 						.transition(.move(edge: .bottom).combined(with: .opacity))
 				}
 			}
@@ -970,7 +1011,7 @@ struct BeamioInCallScreen: View {
 					Capsule()
 						.fill(Color.white.opacity(0.45))
 						.frame(width: 40, height: 5)
-						.padding(.bottom, 12)
+						.padding(.bottom, spacing(12, 6))
 						.contentShape(Rectangle().size(width: 80, height: 28))
 				}
 				.buttonStyle(.plain)
@@ -1014,15 +1055,15 @@ struct BeamioInCallScreen: View {
 					.padding(.vertical, 6)
 					.background(Capsule().fill(Color(inCallHex: 0xE9EDFF)))
 					.overlay(Capsule().stroke(Color(inCallHex: 0xDCE2F7), lineWidth: 1))
-					.padding(.top, 6)
+					.padding(.top, spacing(6, 2))
 					.accessibilityLabel(model.address)
 				}
 			}
-			.padding(.bottom, 22)
+			.padding(.bottom, spacing(22, 8))
 
 			// Only controls that work. Same set as Android (which has no
 			// camera uplink, so no Video there).
-			VStack(spacing: 22) {
+			VStack(spacing: spacing(22, 10)) {
 				HStack(alignment: .top, spacing: 26) {
 					gridButton(
 						symbol: model.muted ? "mic.slash.fill" : "mic.fill",
@@ -1047,8 +1088,8 @@ struct BeamioInCallScreen: View {
 				endCallButton
 			}
 		}
-		.padding(.top, 16)
-		.padding(.bottom, 12)
+		.padding(.top, spacing(16, 4))
+		.padding(.bottom, spacing(12, 4))
 		.frame(maxWidth: .infinity)
 		.background(
 			Group {

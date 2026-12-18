@@ -150,10 +150,11 @@ final class VoiceV4RelayTransport {
 
     enum Event {
         case active
-        case media(kind: UInt8, sequence: UInt32, payload: Data)
+        case media(kind: UInt8, sequence: UInt32, captureMs: UInt64, payload: Data)
         case nonAudio(sequence: UInt32)
         case terminal(VoiceV4RuntimeSession.Terminal)
         case setupFailed
+        case unsignedControl(text: String)
     }
 
     private struct Listen {
@@ -164,6 +165,69 @@ final class VoiceV4RelayTransport {
     }
 
     private let session: VoiceV4RuntimeSession
+    // Bounded caps-hole state: three optional UInt32 marks, no arrays or buffers.
+    private var capsPendingSeq: UInt32?
+    private var capsLastDeclaredSeq: UInt32?
+    private var capsAudioHighWater: UInt32?
+
+    private func capsGateOpen(channel: String) -> Bool {
+        running && announcedActive && session.active && session.role == .caller && channel == "cv"
+    }
+
+    // Declares a hole only from an authenticated, exact voice_media_caps_v1 kind-2 blob.
+    private func noteCapsMetadata(_ object: [String: Any], channel: String, nowMs: Int64) {
+        guard capsGateOpen(channel: channel), object.count == 2,
+              let t = object["t"] as? String, t == "c",
+              let d = object["d"] as? String, d.utf8.count <= 12_000,
+              let blob = Data(base64Encoded: d), blob.base64EncodedString() == d,
+              let offer = session.offer["cv"] as? [String: Any],
+              let sid = offer["sid"] as? String, let key = offer["key"] as? String,
+              let decoded = BeamioVoiceV4.decodeRelayBlob(blob: blob, sid: sid, keyBase64: key, channel: channel),
+              decoded.sid == sid, decoded.channel == channel, decoded.role == 1, decoded.kind == 2,
+              decoded.sequence >= 1, decoded.sequence < UInt32.max,
+              capsLastDeclaredSeq.map({ decoded.sequence > $0 }) ?? true,
+              capsAudioHighWater.map({ decoded.sequence > $0 }) ?? true,
+              let ev = session.accept["ev"] as? [String: Any], let evSid = ev["sid"] as? String,
+              Self.isLowerHex32(session.callId), Self.isLowerHex32(evSid),
+              Self.capsPayloadMatches(decoded.payload, callId: session.callId, sessionId: evSid, nowMs: nowMs)
+        else { return }
+        capsLastDeclaredSeq = decoded.sequence
+        capsPendingSeq = decoded.sequence
+    }
+
+    // Emits exactly one bracket for declared N when audio N+1 follows audio N-1; any audio >= N expires N.
+    private func bracketCapsHoleIfNeeded(channel: String, kind: UInt8, sequence: UInt32) {
+        guard kind == 0, capsGateOpen(channel: channel) else { return }
+        var hole: UInt32?
+        if let n = capsPendingSeq, sequence >= n {
+            capsPendingSeq = nil
+            let priorOK = capsAudioHighWater.map({ $0 < UInt32.max && $0 + 1 == n }) ?? false
+            if priorOK, n < UInt32.max, sequence == n + 1 { hole = n }
+        }
+        if capsAudioHighWater.map({ sequence > $0 }) ?? true { capsAudioHighWater = sequence }
+        if let n = hole { onEvent(.nonAudio(sequence: n)) }
+    }
+
+    private static func isLowerHex32(_ s: String) -> Bool {
+        let u = Array(s.utf8)
+        return u.count == 32 && u.allSatisfy { ($0 >= 48 && $0 <= 57) || ($0 >= 97 && $0 <= 102) }
+    }
+
+    // Reconstitutes the exact canonical payload; the only free field is an in-window integer timestamp.
+    private static func capsPayloadMatches(_ payload: Data, callId: String, sessionId: String, nowMs: Int64) -> Bool {
+        let head = "{\"type\":\"voice_media_caps_v1\",\"callId\":\"\(callId)\",\"sessionId\":\"\(sessionId)\",\"video\":2,\"timestamp\":"
+        let headBytes = Array(head.utf8)
+        let bytes = [UInt8](payload)
+        guard bytes.count > headBytes.count + 1, bytes.count <= headBytes.count + 20,
+              bytes.starts(with: headBytes), bytes.last == UInt8(ascii: "}") else { return false }
+        let digits = Array(bytes[headBytes.count..<(bytes.count - 1)])
+        guard digits.allSatisfy({ $0 >= 48 && $0 <= 57 }), digits.count == 1 || digits[0] != 48,
+              let ts = Int64(String(decoding: digits, as: UTF8.self)) else { return false }
+        let low = nowMs.subtractingReportingOverflow(60_000)
+        let high = nowMs.addingReportingOverflow(5_000)
+        guard !low.overflow, !high.overflow, ts >= low.partialValue, ts <= high.partialValue else { return false }
+        return bytes == Array((head + String(ts) + "}").utf8)
+    }
     private let io: IO
     private let onEvent: (Event) -> Void
     private let deadlineMs: Int64
@@ -200,6 +264,8 @@ final class VoiceV4RelayTransport {
     private var peerEndSent = false
     private var mediaSender: VoiceV4MediaEntrySender?
     private let mediaHandleExclusions = VoiceV4MediaHandleExclusionSnapshot()
+    /// BV01 video slots (r3b): reserved before encoding, released as each packet finishes.
+    let videoSlots = VoiceV4VideoSlots(limit: VoiceV4VideoFrameRule.videoSlotLimit)
 
     init(session: VoiceV4RuntimeSession, deadlineMs: Int64, io: IO,
          announced: [String: String] = [:], listenPick: [String: String] = [:],
@@ -244,14 +310,14 @@ final class VoiceV4RelayTransport {
         outgoing.forEach(probe)
     }
 
-    func sendMedia(_ payload: Data, kind: UInt8) {
-        guard kind <= 1 else { return }
+    func sendMedia(_ payload: Data, kind: UInt8, captureMs: Int64? = nil) {
+        guard kind <= 2 else { return }
         DispatchQueue.main.async { [weak self] in
             guard let self, self.running, self.announcedActive else { return }
-            let channel = self.outgoing[Int(kind)]
+            let channel = self.outgoing[kind == 2 ? 0 : Int(kind)]
             let limit = kind == 0 ? 8 : 2
             guard let target = self.destinations[channel], self.mediaInFlight[channel, default: 0] < limit,
-                  let literal = self.session.sealMedia(payload, kind: kind, channel: channel, nowMs: Self.now())
+                  let literal = self.session.sealMedia(payload, kind: kind, channel: channel, nowMs: captureMs ?? Self.now())
             else { return }
             self.mediaInFlight[channel, default: 0] += 1
             self.mediaHandleExclusions.replace(with: self.mediaHandleExcludedKeys(target: target))
@@ -295,6 +361,75 @@ final class VoiceV4RelayTransport {
                     self.mediaInFlight[channel, default: 1] = max(0, self.mediaInFlight[channel, default: 1] - 1)
                     if outcome.accepted { self.session.noteAcceptedUplink(["ok": true], nowMs: Self.now()) }
                     if outcome.terminal { self.onEvent(.terminal(.connectionLost)) }
+                }
+            }
+        }
+    }
+
+    /// BV01 frame (r3b): every packet is sealed before any is dispatched. The caller reserved `payloads.count` slots on
+    /// `videoSlots`; each packet releases its slot when it finishes, or all of them when sealing fails.
+    /// A frame dropped after encoding (not running, no route, or a failed seal) calls `onDropped` so the caller can ask
+    /// for a keyframe next (r3c). The caller's keyframe request is rate-limited by the SDK.
+    func sendReservedVideoFrame(_ payloads: [Data], captureMs: Int64, onDropped: @escaping () -> Void) {
+        let slots = videoSlots
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.running, self.announcedActive else {
+                slots.release(payloads.count)
+                onDropped()
+                return
+            }
+            let channel = self.outgoing[1]
+            guard let target = self.destinations[channel],
+                  let literals = VoiceV4VideoFrameRule.sealAll(payloads, seal: { payload in
+                      self.session.sealMedia(payload, kind: 1, channel: channel, nowMs: captureMs)
+                  }) else {
+                slots.release(payloads.count)
+                onDropped()
+                return
+            }
+            self.mediaHandleExclusions.replace(with: self.mediaHandleExcludedKeys(target: target))
+            let sender: VoiceV4MediaEntrySender
+            if let existing = self.mediaSender {
+                sender = existing
+            } else {
+                let io = self.io
+                let exclusions = self.mediaHandleExclusions
+                sender = VoiceV4MediaEntrySender(
+                    eligibleEntries: { io.mediaEntries() },
+                    excludedKeys: { io.mediaExcludedKeys().union(exclusions.keys) })
+                self.mediaSender = sender
+            }
+            for literal in literals {
+                DispatchQueue.global(qos: .userInitiated).async {
+                    var prepared: String?
+                    if !sender.isClosed {
+                        let semaphore = DispatchSemaphore(value: 0)
+                        self.io.prepareMedia(target, literal) { value in prepared = value; semaphore.signal() }
+                        semaphore.wait()
+                    }
+                    let outcome: VoiceV4MediaEntrySender.FrameResult
+                    if !sender.isClosed, let prepared {
+                        outcome = sender.sendFrame { entry, timeout in
+                            let semaphore = DispatchSemaphore(value: 0)
+                            var result = VoiceV4MediaPostResult.classify(httpStatus: 0, body: "",
+                                                                         transportError: "media POST incomplete", elapsedMs: 0)
+                            self.io.postMedia(target, entry, prepared, timeout) { response in
+                                result = response
+                                semaphore.signal()
+                            }
+                            semaphore.wait()
+                            return result
+                        }
+                    } else {
+                        outcome = VoiceV4MediaEntrySender.FrameResult(accepted: false, terminal: false,
+                                                                      attempts: 0, error: nil)
+                    }
+                    slots.release(1)
+                    DispatchQueue.main.async {
+                        guard self.running else { return }
+                        if outcome.accepted { self.session.noteAcceptedUplink(["ok": true], nowMs: Self.now()) }
+                        if outcome.terminal { self.onEvent(.terminal(.connectionLost)) }
+                    }
                 }
             }
         }
@@ -489,8 +624,17 @@ final class VoiceV4RelayTransport {
             announceActive()
             return
         }
-        guard listeners[channel]?.ready == true,
-              let event = session.receiveSSE(object, channel: channel, nowMs: now) else { return }
+        guard listeners[channel]?.ready == true else { return }
+        guard let event = session.receiveSSE(object, channel: channel, nowMs: now) else {
+            noteCapsMetadata(object, channel: channel, nowMs: now)
+            return
+        }
+        if case .unsignedControl(_, let text) = event {
+            // Baseline 8ade657e: caps took the nil path (no lastFrameMs / listenAttempts update). Keep that.
+            noteCapsMetadata(object, channel: channel, nowMs: now)
+            if announcedActive { onEvent(.unsignedControl(text: text)) }
+            return
+        }
         listeners[channel]?.lastFrameMs = now
         listenAttempts[channel] = 0
         switch event {
@@ -503,8 +647,13 @@ final class VoiceV4RelayTransport {
             gate.notePeerReady()
             openProbesIfAllowed()
             announceActive()
-        case .media(_, let kind, let sequence, let payload):
-            if announcedActive { onEvent(.media(kind: kind, sequence: sequence, payload: payload)) }
+        case .media(let channel, let kind, let sequence, let captureMs, let payload):
+            if announcedActive {
+                bracketCapsHoleIfNeeded(channel: channel, kind: kind, sequence: sequence)
+                onEvent(.media(kind: kind, sequence: sequence, captureMs: captureMs, payload: payload))
+            }
+        case .unsignedControl:
+            return
         case .ended(let channel, let sequence):
             if channel == incoming.first { onEvent(.nonAudio(sequence: sequence)) }
             onEvent(.terminal(.authenticatedPeerEnd))
@@ -770,5 +919,70 @@ final class VoiceV4RelayTransport {
                 }
         }
         return io
+    }
+}
+
+/// BV01 video rules for the V4 host (r3b). Pure, so admission and all-or-nothing sealing are testable.
+enum VoiceV4VideoFrameRule {
+    /// Most packets one frame can take. Mirrors the SDK's BeamioVoiceBV01.maxFragCount, which is internal to
+    /// ConetChatSDK; a test in the SDK pins that value.
+    static let frameMaxPackets = 4
+    /// In-flight BV01 packets allowed on the V4 video channel.
+    static let videoSlotLimit = 4
+    static let magic = Data([0x42, 0x56, 0x30, 0x31])
+
+    /// Kind-1 payloads that start with the BV01 magic go to the SDK receiver; anything else stays on the JPEG path.
+    static func isBV01(_ payload: Data) -> Bool { payload.starts(with: magic) }
+
+    /// Before encoding: only while the committed decision is BV01 and a whole frame's worth of slots is free.
+    static func mayEncode(videoUsesBV01: Bool, freeSlots: Int) -> Bool {
+        videoUsesBV01 && freeSlots >= frameMaxPackets
+    }
+
+    /// Seals every packet or none: one failure returns nil, so no part of the frame is dispatched.
+    static func sealAll(_ payloads: [Data], seal: (Data) -> Data?) -> [Data]? {
+        var out: [Data] = []
+        out.reserveCapacity(payloads.count)
+        for payload in payloads {
+            guard let sealed = seal(payload) else { return nil }
+            out.append(sealed)
+        }
+        return out
+    }
+}
+
+/// Sends the SDK's finished control text only when there is one (r3c). The host never builds the JSON itself.
+enum VoiceV4BV01Control {
+    static func forward(_ text: String?, send: (String) -> Void) {
+        if let text { send(text) }
+    }
+}
+
+/// Lock-protected slot counter for the BV01 video channel. `reserve` takes all requested slots or none.
+final class VoiceV4VideoSlots {
+    private let lock = NSLock()
+    private let limit: Int
+    private var used = 0
+
+    init(limit: Int) { self.limit = limit }
+
+    var free: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return limit - used
+    }
+
+    func reserve(_ count: Int) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard count > 0, used + count <= limit else { return false }
+        used += count
+        return true
+    }
+
+    func release(_ count: Int) {
+        lock.lock()
+        defer { lock.unlock() }
+        used = max(0, used - count)
     }
 }
