@@ -270,6 +270,8 @@ final class CashTreesWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegat
     private let voiceV4EphemeralBridge = VoiceV4EphemeralBridge()
     private lazy var voiceV4OfferFactory = VoiceV4HostOfferFactory(
         ledger: voiceV4OfferLedger, verification: CashTrees_iOSApp.voiceV4Verification)
+    private var imageDocument = ChatImageDocument()
+    private var fileDocument = ChatFileDocument()
     private var voiceV4Page = UUID()
     private var boundVoiceV4DocumentId: String?
 
@@ -897,6 +899,10 @@ final class CashTreesWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegat
     }
 
     private func resetVoiceV4Document() {
+        imageDocument.invalidate()
+        imageDocument = ChatImageDocument()
+        fileDocument.invalidate()
+        fileDocument = ChatFileDocument()
         voiceV4Page = UUID()
         boundVoiceV4DocumentId = nil
         VoiceV4HostCall.shared.pageGone()
@@ -1443,7 +1449,7 @@ final class CashTreesWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegat
               window.webkit.messageHandlers[H].postMessage({
                 action:'chatModuleCommand',
                 command:command,
-                voiceV4DocumentId:command.generation===undefined?null:voiceV4DocumentId
+                voiceV4DocumentId:command.generation===undefined&&command.type!=='chatImageUpload'&&command.type!=='chatFileUpload'?null:voiceV4DocumentId
               });
             },
             endSystemCall:function(payload){
@@ -2170,6 +2176,40 @@ final class CashTreesWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegat
                 }
                 return
             }
+            if command["type"] as? String == "chatImageUpload" {
+                guard let document=voiceDocument, currentDocumentPasscodeProxy() != nil,
+                      PasscodeCommandWhitelist.refusal(for:command)==nil,
+                      let rid=command["reqId"] as? Int else {return}
+                let scope=imageDocument
+                DispatchQueue.global(qos:.userInitiated).async { [weak self] in
+                    BeamioConetChatModule.handleImageUpload(command,document:scope) { [weak self] payload in
+                        DispatchQueue.main.async {
+                            guard let self, self.imageDocument === scope,
+                                  let ack=payload["event"] as? [String:Any], ack["type"] as? String == "ack",
+                                  ack["reqId"] as? Int == rid else {return}
+                            self.dispatchIOSBridgeJsonToWeb(payload,voiceDocument:document)
+                        }
+                    }
+                }
+                return
+            }
+            if command["type"] as? String == "chatFileUpload" {
+                guard let document=voiceDocument, currentDocumentPasscodeProxy() != nil,
+                      PasscodeCommandWhitelist.refusal(for:command)==nil,
+                      let rid=command["reqId"] as? Int else {return}
+                let scope=fileDocument
+                DispatchQueue.global(qos:.userInitiated).async { [weak self] in
+                    BeamioConetChatModule.handleFileUpload(command,document:scope) { [weak self] payload in
+                        DispatchQueue.main.async {
+                            guard let self, self.fileDocument === scope,
+                                  let ack=payload["event"] as? [String:Any], ack["type"] as? String == "ack",
+                                  ack["reqId"] as? Int == rid else {return}
+                            self.dispatchIOSBridgeJsonToWeb(payload,voiceDocument:document)
+                        }
+                    }
+                }
+                return
+            }
             if let refusal = PasscodeCommandWhitelist.refusal(for: command) {
                 dispatchIOSBridgeJsonToWeb([
                     "action": "chatModuleEvent",
@@ -2581,7 +2621,17 @@ final class CashTreesWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegat
                     "action": "photoPicker",
                     "ok": false,
                     "requestId": requestId,
-                    "error": "file_read_failed",
+                    "error": PhotoPickerBridgeError.readFailed,
+                ])
+            }
+
+            // A transfer that had started and then broke. Reported only when the page can still receive it.
+            func reportTransferFailure() {
+                self.dispatchIOSBridgeJsonToWeb([
+                    "action": "photoPicker",
+                    "ok": false,
+                    "requestId": requestId,
+                    "error": PhotoPickerBridgeError.transferFailed,
                 ])
             }
 
@@ -2594,7 +2644,7 @@ final class CashTreesWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegat
                 }
 
                 let provider = results[index].itemProvider
-                guard let typeIdentifier = provider.registeredTypeIdentifiers.first else {
+                guard let typeIdentifier = PhotoPickerMediaSelection.typeIdentifier(among: provider.registeredTypeIdentifiers) else {
                     sendResult(at: index + 1)
                     return
                 }
@@ -2631,7 +2681,7 @@ final class CashTreesWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegat
                                 "action": "photoPickerEnd",
                                 "ok": true,
                                 "requestId": requestId,
-                            ]) {
+                            ], onUndelivered: { reportTransferFailure() }) {
                                 sendResult(at: fileIndex + 1)
                             }
                             return
@@ -2643,11 +2693,11 @@ final class CashTreesWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegat
                             "requestId": requestId,
                             "index": chunkIndex,
                             "data": encodedChunk,
-                        ]) {
+                        ], onUndelivered: { reportTransferFailure() }) {
                             sendChunk(at: offset + length, chunkIndex: chunkIndex + 1)
                         }
                     }
-                    self.dispatchIOSBridgeJsonToWeb(startPayload) {
+                    self.dispatchIOSBridgeJsonToWeb(startPayload, onUndelivered: { reportTransferFailure() }) {
                         sendChunk(at: 0, chunkIndex: 0)
                     }
                 }
@@ -2995,6 +3045,7 @@ final class CashTreesWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegat
 
     private func dispatchIOSBridgeJsonToWeb(_ dict: [String: Any],
                                             voiceDocument: VoiceV4Document? = nil,
+                                            onUndelivered: (() -> Void)? = nil,
                                             completion: (() -> Void)? = nil) {
         // Early PushKit before WebView / before PWA listener: queue push tokens.
         if let action = dict["action"] as? String, action == "pushDeviceToken" {
@@ -3025,11 +3076,11 @@ final class CashTreesWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegat
                 return
             }
         }
-        guard let webView = webView else { return }
+        guard let webView = webView else { onUndelivered?(); return }
         guard JSONSerialization.isValidJSONObject(dict),
               let data = try? JSONSerialization.data(withJSONObject: dict, options: []),
               let payload = String(data: data, encoding: .utf8)
-        else { return }
+        else { onUndelivered?(); return }
         let js = Self.bridgeReplyScript(payload, voiceDocumentId: voiceDocument?.id)
         DispatchQueue.main.async { [weak self] in
             if let voiceDocument {
@@ -3037,9 +3088,15 @@ final class CashTreesWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegat
                       self.boundVoiceV4DocumentId == voiceDocument.id,
                       self.currentDocumentPasscodeProxy() != nil else { return }
             }
-            webView.evaluateJavaScript(js) { result, error in
+            webView.evaluateJavaScript(js) { [weak self] result, error in
                 if let voiceDocument {
                     guard self?.voiceV4Page == voiceDocument.generation, error == nil, result as? Bool == true else { return }
+                } else if let onUndelivered, error != nil {
+                    // The script call failed, so the page did not take this payload. Report it only while that page is live.
+                    if PhotoPickerBridgeDelivery.reportsTransferFailure(callbackFailed: true, pageIsLive: self?.webView === webView) {
+                        onUndelivered()
+                    }
+                    return
                 }
                 completion?()
             }

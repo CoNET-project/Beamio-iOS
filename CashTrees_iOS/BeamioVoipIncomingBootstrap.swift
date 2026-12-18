@@ -44,6 +44,11 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 		var verifiedIdentityApplied: Bool = false
 		/// True once CallKit title is a real `@BeamioTag` (not short EOA / "Beamio").
 		var verifiedBeamioTagApplied: Bool = false
+		// Only an accepted incoming report can receive the V4 verified title.
+		var v4ReportOwner: String = ""
+		var v4ReportedUUID: UUID?
+		var v4TitleGeneration: UUID?
+		var v4AppliedTitle: String?
 	}
 	/// Every access to the map goes through `callIdsLock`: the late-offer rule reads it from the network callback thread
 	/// (`callKitHasCall`), which is not guaranteed to be the main thread, while the CallKit paths write it on the main thread.
@@ -2134,11 +2139,8 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 			)
 		}
 		do {
-			try session.setCategory(
-				.playAndRecord,
-				mode: .voiceChat,
-				options: [.allowBluetoothHFP]
-			)
+			// Shared with the in-app answer path (VoiceV4Audio.configureCallCategory); same category and mode.
+			try VoiceV4Audio.configureCallCategory()
 			NSLog("[BeamioCallKit] audio session configured (CallKit will activate)")
 		} catch {
 			NSLog("[BeamioCallKit] audio configure failed: %@", error.localizedDescription)
@@ -2549,6 +2551,9 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 				firstIdentity.verifiedIdentityApplied = true
 				firstIdentity.verifiedBeamioTagApplied = true
 			}
+			firstIdentity.v4ReportOwner = BeamioNativeAccountPointer.get().lowercased()
+			firstIdentity.v4TitleGeneration = VoiceV4HostCall.shared.ringingTitleGeneration(
+				callId: callId, sessionId: sessionId, owner: firstIdentity.v4ReportOwner)
 			self.callIds[uuid] = firstIdentity
 			// A new report for this UUID starts a new call; drop any earlier host-ended record for it.
 			self.hostEndedUUIDs.remove(uuid)
@@ -2621,6 +2626,8 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 							retryIdentity.verifiedIdentityApplied = true
 							retryIdentity.verifiedBeamioTagApplied = true
 						}
+						retryIdentity.v4ReportOwner = firstIdentity.v4ReportOwner
+						retryIdentity.v4TitleGeneration = firstIdentity.v4TitleGeneration
 						self.callIds[retryUuid] = retryIdentity
 						self.pendingIncomingReportStartedAt[retryUuid] = CFAbsoluteTimeGetCurrent()
 						self.rememberOwnedIncoming(uuid: retryUuid, callId: callId)
@@ -2671,6 +2678,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 							}
 							self.restoreIdentityIfDropped(uuid: retryUuid, identity: retryIdentity)
 							self.adoptStickyPrimary(uuid: retryUuid, callId: callId)
+							self.didReportV4Title(uuid: retryUuid, callId: callId, sessionId: sessionId)
 							if !self.isBusyChromeGuardActive() {
 								self.chromeSuspendConsumed = false
 							}
@@ -2715,6 +2723,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 				}
 				self.restoreIdentityIfDropped(uuid: uuid, identity: firstIdentity)
 				self.adoptStickyPrimary(uuid: uuid, callId: callId)
+				self.didReportV4Title(uuid: uuid, callId: callId, sessionId: sessionId)
 				// New primary report needs a fresh chrome suspend after busy-cancel
 				// left chromeSuspendConsumed=true.
 				if !self.isBusyChromeGuardActive() {
@@ -2727,6 +2736,87 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 		// Wait for zombie CXEndCallAction before report — fire-and-forget left
 		// dual-identity chrome alive for the next Answer. sticky is protected.
 		endZombieCalls(except: uuid, completion: doReport)
+	}
+
+	private static func exactRingingID(_ rows: [(UUID, String, String, Bool)], first: String, second: String, reported: Set<UUID>) -> UUID? {
+	    guard !first.isEmpty, !second.isEmpty else { return nil }
+	    var matches: [UUID] = []
+	    for (uuid, firstID, secondID, isOutgoing) in rows where !isOutgoing && firstID == first && secondID == second {
+	        matches.append(uuid)
+	        if matches.count > 1 { return nil }
+	    }
+	    guard let sole = matches.first, reported.contains(sole) else { return nil }
+	    return sole
+	}
+
+	private static func matchesReplacement(_ old: CallIdentity, _ fresh: CallIdentity, first: String, second: String, active: UUID?) -> Bool {
+	    guard let active = active else { return false }
+	    guard !old.isOutgoing, !fresh.isOutgoing else { return false }
+	    guard !first.isEmpty, !second.isEmpty else { return false }
+	    guard old.callId == first, old.sessionId == second,
+	          fresh.callId == first, fresh.sessionId == second else { return false }
+	    guard !old.v4ReportOwner.isEmpty, old.v4ReportOwner == fresh.v4ReportOwner else { return false }
+	    return old.v4TitleGeneration == active && fresh.v4TitleGeneration == active
+	}
+
+	// A replacement gets its own report receipt. Never transfer the old UUID or its applied-title flag.
+	private func didAdoptV4Replacement(_ old: CallIdentity, uuid: UUID, callId: String, sessionId: String) {
+		guard stickyPrimaryUUID == uuid, let fresh = callIds[uuid],
+		      fresh.v4ReportedUUID == nil, old.v4ReportedUUID != uuid,
+		      Self.matchesReplacement(old, fresh, first: callId, second: sessionId,
+		          active: VoiceV4HostCall.shared.ringingTitleGeneration(
+		              callId: callId, sessionId: sessionId, owner: old.v4ReportOwner))
+		else { return }
+		didReportV4Title(uuid: uuid, callId: callId, sessionId: sessionId)
+	}
+
+	private func didReportV4Title(uuid: UUID, callId: String, sessionId: String) {
+		guard let entry = callIds[uuid], !entry.isOutgoing, entry.callId == callId,
+		      entry.sessionId == sessionId, !entry.v4ReportOwner.isEmpty else { return }
+		callIds[uuid]?.v4ReportedUUID = uuid
+		refreshVerifiedV4RingingTitle(callId: callId, sessionId: sessionId, expected: uuid)
+	}
+
+	// Join the two event orders without delaying the initial CallKit report.
+	func refreshVerifiedV4RingingTitle(callId: String, sessionId: String, expected: UUID? = nil) {
+		let entries = callIds
+		let rows = entries.map { ($0.key, $0.value.callId, $0.value.sessionId, $0.value.isOutgoing) }
+		// Bind the generation while a report is pending, but never paint before success.
+		let tracked = Set(entries.compactMap { entry -> UUID? in
+			let id = entry.key
+			return entry.value.v4ReportedUUID == id || pendingIncomingReportStartedAt[id] != nil ? id : nil
+		})
+		guard let uuid = Self.exactRingingID(rows, first: callId, second: sessionId, reported: tracked),
+		      expected == nil || expected == uuid, var entry = entries[uuid],
+		      !answeredCallUUIDs.contains(uuid), !hostEndedUUIDs.contains(uuid),
+		      !intentionallyEndingUUIDs.contains(uuid),
+		      let generation = VoiceV4HostCall.shared.ringingTitleGeneration(
+		          callId: callId, sessionId: sessionId, owner: entry.v4ReportOwner),
+		      entry.v4TitleGeneration == nil || entry.v4TitleGeneration == generation else { return }
+		if entry.v4TitleGeneration == nil {
+			entry.v4TitleGeneration = generation
+			callIds[uuid] = entry
+		}
+		guard entry.v4ReportedUUID == uuid, pendingIncomingReportStartedAt[uuid] == nil,
+		      let observed = controller.callObserver.calls.first(where: { $0.uuid == uuid }),
+		      !observed.hasEnded, !observed.hasConnected, !observed.isOutgoing,
+		      let title = VoiceV4HostCall.shared.verifiedRingingTitle(
+		          callId: callId, sessionId: sessionId, owner: entry.v4ReportOwner, generation: generation)
+		else { return }
+		let tag = BeamioIncomingCallPayload.normalizedBeamioTag(title.tag)
+		guard tag != nil || (!entry.verifiedBeamioTagApplied && !title.address.isEmpty) else { return }
+		let update = Self.makeVerifiedIdentityUpdate(tag: tag ?? "", shortAddress: title.address)
+		guard let value = update.remoteHandle?.value, entry.v4AppliedTitle != value else { return }
+		entry.v4AppliedTitle = value
+		entry.chromeTitle = value
+		entry.displayHandle = value
+		entry.verifiedIdentityApplied = true
+		entry.verifiedBeamioTagApplied = tag != nil
+		callIds[uuid] = entry
+		if stickyPrimaryUUID == uuid, stickyRingingSnapshot?.callId == callId,
+		   stickyRingingSnapshot?.sessionId == sessionId { stickyRingingSnapshot = entry }
+		provider.reportCall(with: uuid, updated: update)
+		if tag != nil { noteVerifiedIdentityApplied(callId: callId) }
 	}
 
 	/// After opaque first report: `reportCall(updated:)` with BeamioTag as the
@@ -3974,6 +4064,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 		}
 
 		func markSoftReassertSuccess(endedOld: String?) {
+			self.didAdoptV4Replacement(identity, uuid: newUuid, callId: callId, sessionId: sessionId)
 			self.softReassertAttempt = 0
 			self.softReassertInFlight = false
 			self.cancelStickyHealProbes(reason: "soft-reassert-ok")
@@ -4092,6 +4183,8 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 		)
 		adopted.verifiedIdentityApplied = identity.verifiedIdentityApplied
 		adopted.verifiedBeamioTagApplied = identity.verifiedBeamioTagApplied
+		adopted.v4ReportOwner = identity.v4ReportOwner
+		adopted.v4TitleGeneration = identity.v4TitleGeneration
 		callIds[newUuid] = adopted
 
 		/// v52: ring-keepalive / zombie-heal must END sticky A *before*
@@ -4150,7 +4243,8 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 				// A non-pass verdict kept before CallKit held this call is closed now that the report succeeded.
 					DispatchQueue.main.async { BeamioCallKeyVerdictClose.closePendingIfJudged(callId: callId, sessionId: sessionId) }
 					let title = identity.chromeTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-				if !title.isEmpty, title != "Beamio" {
+				// Bound V4 titles are refreshed from the live verified call only after adoption.
+				if identity.v4TitleGeneration == nil, !title.isEmpty, title != "Beamio" {
 					self.provider.reportCall(
 						with: newUuid,
 						updated: Self.makeVerifiedIdentityUpdate(tag: title, shortAddress: "")
@@ -4977,8 +5071,10 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 			answeredCallUUIDs.insert(action.callUUID)
 			clearStickyRingingSnapshot(callId: identity.callId)
 			configureAudioSessionForCall()
+			let displayIdentity = VoiceV4HostCall.shared.callScreenIdentity(
+				callId: identity.callId, sessionId: identity.sessionId)
 			BeamioInCallScreenModel.shared.begin(callId: identity.callId, sessionId: identity.sessionId,
-				tag: "", address: "")
+				tag: displayIdentity.tag, address: displayIdentity.address)
 			action.fulfill()
 			return
 		}
@@ -5365,7 +5461,14 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 		// Before the ended-guard: a new or connected call must refresh the busy snapshot too.
 		scheduleBusyPublish()
 		if call.hasEnded { hostEndedUUIDs.remove(call.uuid) }
-		guard call.hasEnded else { return }
+		guard call.hasEnded else {
+			// CallKit can publish its ringing observation after the successful report callback.
+			if !call.isOutgoing, !call.hasConnected, let entry = callIds[call.uuid],
+			   entry.v4ReportedUUID == call.uuid, entry.v4AppliedTitle == nil {
+				refreshVerifiedV4RingingTitle(callId: entry.callId, sessionId: entry.sessionId, expected: call.uuid)
+			}
+			return
+		}
 		sweepStaleCallAlerts(reason: "call-ended")
 		// Again shortly after, for an alert that lands after the end. The task
 		// keeps a suspended-soon app (locked, cold-launched) alive until then.

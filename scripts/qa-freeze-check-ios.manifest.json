@@ -996,7 +996,7 @@
       },
       {
         "path": "CashTrees_iOSTests/VoiceV4ContractTests.swift",
-        "sha256": "6f44b397433c01bdae92ad132bee709e00e4aca056b31a8c1d2d900176f45817",
+        "sha256": "4042be2e9452c6e539246f372dda8e7e083812cc8b18084dfb673868154437d0",
         "reason": "口径A：负断言测试/夹具自身禁用字面量",
         "entries": [
           {
