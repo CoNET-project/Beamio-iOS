@@ -537,7 +537,7 @@ struct VoiceV4ContractTests {
                     offer: offer, accept: accept, localEoa: localEoa, nowMs: 1_796_256_002_000,
                     verification: VoiceV4FixtureGuardian.verification))
                 let event: [String: Any] = ["t": "c", "d": blob.base64EncodedString()]
-                guard case .media(let kind, let sequence, let payload)? = receiver.receiveSSE(event, nowMs: 1_796_256_002_000) else {
+                guard case .media(let kind, let sequence, _, let payload)? = receiver.receiveSSE(event, nowMs: 1_796_256_002_000) else {
                     Issue.record("valid relay frame rejected: \(name)"); continue
                 }
                 #expect(kind == (name.hasSuffix("V") ? 1 : 0), "\(name)")
@@ -646,7 +646,7 @@ struct VoiceV4ContractTests {
         #expect(caller.active && callee.active)
         let media = try event("ev", kind: 0, headerSeq: 1, payload: Data([0, 1, 0]))
         #expect(callee.receiveSSE(media, channel: "ev", nowMs: now + 1) ==
-                .media(channel: "ev", kind: 0, sequence: 1, payload: Data([0, 1, 0])))
+                .media(channel: "ev", kind: 0, sequence: 1, captureMs: UInt64(now), payload: Data([0, 1, 0])))
         #expect(callee.receiveSSE(media, channel: "ev", nowMs: now + 1) == nil)
         let end = try event("ev", kind: 2, headerSeq: 2, controlSeq: 2, type: "voice_end_v1")
         #expect(callee.receiveSSE(end, channel: "ev", nowMs: now + 2) == .ended(channel: "ev", sequence: 2))
@@ -735,7 +735,7 @@ struct VoiceV4ContractTests {
             #expect(sink.next(seconds: 0.1) == nil)
             #expect((try await post(["literal": literal.base64EncodedString()]))["ok"] as? Bool == true)
             let relayEvent = try #require(sink.next())
-            guard case .media(_, _, let payload)? = receiver.receiveSSE(relayEvent, nowMs: 1_796_256_002_000) else {
+            guard case .media(_, _, _, let payload)? = receiver.receiveSSE(relayEvent, nowMs: 1_796_256_002_000) else {
                 Issue.record("original SI SSE rejected by host: \(name)"); continue
             }
             #expect(payload == bytes(try #require(item["payloadHex"] as? String)))
@@ -818,7 +818,7 @@ struct VoiceV4ContractTests {
                 verification: VoiceV4FixtureGuardian.verification))
             #expect(receive.receiveSSE(event, nowMs: 1_796_256_002_000) ==
                     .media(kind: channel.hasSuffix("v") ? 0 : 1,
-                           sequence: UInt32(try #require(item["seq"] as? Int)), payload: expected))
+                           sequence: UInt32(try #require(item["seq"] as? Int)), captureMs: 1_796_256_000_000, payload: expected))
         }
         print("SI_WRAPPED_LOOPBACK_PASSED four native OpenPGP HTTP SSE paths")
     }

@@ -1,4 +1,4 @@
 # Beamio-iOS freeze-checker self pins (2026-12-08-s23-r1).
 # Format: <sha256> <id>   ids: freeze-checker | identifier-registry
 ff4308b69d0b1449fa321d1e1e3e0e45ecea679820c9910ac8657005a428c45e freeze-checker
-caab02f5ca2db7ec2ba4387447a66c3a662ce33fa724d135eff87ff29b3daaf2 identifier-registry
+0cb547fdc9e5cd2f84d7b5db7c3c0118b582a0a4b044eea74ef3f1ff667a61f8 identifier-registry

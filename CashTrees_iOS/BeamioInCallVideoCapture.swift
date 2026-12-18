@@ -26,6 +26,9 @@ final class BeamioInCallVideoCapture: NSObject {
 
 	/// JPEG frames for uplink (~5 fps, ~320px wide). Main/session queue may call.
 	var onJpegFrame: ((Data, Int, Int) -> Void)?
+	/// BV01 path (r3b): raw pixel buffers, used only while VoiceV4HostCall reports BV01 send active.
+	var onPixelFrame: ((CVPixelBuffer) -> Void)?
+	private var lastPixelAt: CFTimeInterval = 0
 
 	/// True once `shared` exists. Creating it builds an `AVCaptureSession` on
 	/// the calling thread, which a call screen that never used video skips.
@@ -230,8 +233,17 @@ extension BeamioInCallVideoCapture: AVCaptureVideoDataOutputSampleBufferDelegate
 		didOutput sampleBuffer: CMSampleBuffer,
 		from connection: AVCaptureConnection
 	) {
-		guard running, onJpegFrame != nil else { return }
+		guard running, onJpegFrame != nil || onPixelFrame != nil else { return }
 		let now = CACurrentMediaTime()
+		if VoiceV4HostCall.bv01SendActive, let sink = onPixelFrame {
+			// BV01 path (r3b): ~15 fps raw pixels; the SDK scales to its 640 tier. The JPEG path below is unchanged.
+			guard now - lastPixelAt >= 1.0 / 15.0 else { return }
+			lastPixelAt = now
+			guard let pixel = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+			sink(pixel)
+			return
+		}
+		guard onJpegFrame != nil else { return }
 		// ~5 fps — keeps Soft/mailbox uplink light until §2A chunking lands.
 		guard now - lastJpegAt >= 0.2 else { return }
 		lastJpegAt = now

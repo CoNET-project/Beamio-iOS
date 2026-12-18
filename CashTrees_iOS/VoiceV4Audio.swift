@@ -1,8 +1,80 @@
 import AVFoundation
 import Foundation
 
-/// BPCM is shared with the PWA. CallKit owns AVAudioSession activation.
+/// Start rules for call audio. Pure state with no AVFoundation.
+/// The engine starts at most once per call, whichever of CallKit's didActivate or an in-app
+/// foreground answer activates the session first. After a call ends, nothing starts until the next call begins.
+struct VoiceV4AudioStartGate {
+    private(set) var sessionActive = false
+    private(set) var started = false
+    private(set) var ended = false
+
+    /// The call session is active, from CallKit didActivate or from the in-app answer.
+    mutating func sessionActivated() { sessionActive = true }
+
+    /// The session was deactivated. A later activation may start the engine again.
+    mutating func sessionDeactivated() {
+        sessionActive = false
+        started = false
+    }
+
+    /// True exactly once per call: only when the session is active, the call is live, and the engine has not started.
+    mutating func claimStart(callActive: Bool) -> Bool {
+        guard sessionActive, callActive, !started, !ended else { return false }
+        started = true
+        return true
+    }
+
+    /// A new call begins: the end guard lifts and the start claim is fresh.
+    mutating func callBegan() {
+        started = false
+        ended = false
+    }
+
+    /// The call ended: the session is no longer ours and no start may follow.
+    mutating func callEnded() {
+        sessionActive = false
+        started = false
+        ended = true
+    }
+}
+
+/// Who activates the call session and who releases it. Pure decisions.
+enum VoiceV4InAppAudioPolicy {
+    /// In-app activation only when CallKit did not answer this call and didActivate has not arrived yet.
+    static func shouldActivateInApp(answeredByCallKit: Bool, sessionActive: Bool) -> Bool {
+        !answeredByCallKit && !sessionActive
+    }
+
+    /// Release only a session this app activated itself.
+    static func shouldReleaseOwnSession(appActivated: Bool) -> Bool {
+        appActivated
+    }
+}
+
+/// BPCM is shared with the PWA. CallKit owns AVAudioSession activation for the CallKit path.
+/// The in-app answer path activates the same session with the same category (see `configureAndActivateCallSession`).
 final class VoiceV4Audio {
+    /// The call category and mode that CallKit's path configures before answer (BeamioVoipIncomingBootstrap).
+    static func configureCallCategory() throws {
+        try AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP])
+    }
+
+    /// In-app foreground answer: CallKit never reports didActivate for it, so activate the session explicitly.
+    static func configureAndActivateCallSession() throws {
+        try configureCallCategory()
+        try AVAudioSession.sharedInstance().setActive(true)
+    }
+
+    /// Release a session this app activated itself (in-app path). CallKit-activated sessions are released by didDeactivate.
+    static func releaseOwnCallSession() {
+        do {
+            try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        } catch {
+            NSLog("[VoiceV4Audio] own call session release failed: %@", error.localizedDescription)
+        }
+    }
+
     private static let rate = 16_000
     private static let packetBytes = 5_120
     private static let pcm = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000,
@@ -84,6 +156,10 @@ final class VoiceV4Audio {
         player = nil
         outgoing.removeAll()
         playbackFrames = 0
+        heldBlocks = []
+        heldFrames = 0
+        prefilling = true
+        holdToken += 1
         emit = nil
     }
 
@@ -92,8 +168,14 @@ final class VoiceV4Audio {
         if value { outgoing.removeAll() }
     }
 
+    private let prefillFrames = 3840
+    private var heldBlocks: [(buffer: AVAudioPCMBuffer, frames: Int)] = []
+    private var heldFrames = 0
+    private var holdToken = 0
+    private var prefilling = true
+
     func play(_ payload: Data) {
-        guard let player, payload.starts(with: Data("BPCM".utf8)),
+        guard player != nil, payload.starts(with: Data("BPCM".utf8)),
               let pcm = BeamioNativeVoiceChannel.decodeWirePcm(payload) else { return }
         let frames = pcm.count / 2
         guard frames > 0, playbackFrames + frames <= 16_000,
@@ -106,11 +188,43 @@ final class VoiceV4Audio {
             output[i] = Float(Int16(bitPattern: sample)) / 32768
         }
         playbackFrames += frames
+        guard prefilling else {
+            enqueue(buffer, frames: frames)
+            return
+        }
+        if heldBlocks.isEmpty { startHoldDeadline() }
+        heldBlocks.append((buffer: buffer, frames: frames))
+        heldFrames += frames
+        if heldFrames >= prefillFrames { releaseHeld() }
+    }
+
+    private func startHoldDeadline() {
+        holdToken += 1
+        let token = holdToken
+        let current = generation
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(160)) { [weak self] in
+            guard let self, self.generation == current, self.holdToken == token, self.prefilling else { return }
+            self.releaseHeld()
+        }
+    }
+
+    private func releaseHeld() {
+        holdToken += 1
+        prefilling = false
+        let blocks = heldBlocks
+        heldBlocks = []
+        heldFrames = 0
+        for block in blocks { enqueue(block.buffer, frames: block.frames) }
+    }
+
+    private func enqueue(_ buffer: AVAudioPCMBuffer, frames: Int) {
+        guard let player else { return }
         let current = generation
         player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
             DispatchQueue.main.async {
                 guard let self, self.generation == current else { return }
                 self.playbackFrames = max(0, self.playbackFrames - frames)
+                if self.playbackFrames == self.heldFrames { self.prefilling = true }
             }
         }
     }
@@ -124,8 +238,8 @@ final class VoiceV4Audio {
         }
     }
 
-    private static func wire(_ pcm: Data) -> Data {
-        var rate = UInt32(Self.rate).littleEndian
+    static func wire(_ pcm: Data, rate sampleRate: Int = VoiceV4Audio.rate) -> Data {
+        var rate = UInt32(sampleRate).littleEndian
         var payload = Data("BPCM".utf8)
         withUnsafeBytes(of: &rate) { payload.append(contentsOf: $0) }
         payload.append(pcm)

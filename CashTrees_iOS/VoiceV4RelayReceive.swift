@@ -6,9 +6,11 @@ import Foundation
 /// with the original local sid/key and atomically admits signed controls.
 final class VoiceV4RelayReceive {
     enum Event: Equatable {
-        case media(kind: UInt8, sequence: UInt32, payload: Data)
+        case media(kind: UInt8, sequence: UInt32, captureMs: UInt64, payload: Data)
         case ready(BeamioVoiceV4.ReadyRelays, sequence: UInt32)
         case end(sequence: UInt32)
+        /// Unsigned media control (no EIP-191 sig): admitted by the SDK gate in the host, never by the signed gate.
+        case unsignedControl(text: String)
     }
 
     let channel: String
@@ -38,6 +40,14 @@ final class VoiceV4RelayReceive {
                                                 channelSid: sid, direction: "incoming")
     }
 
+    /// Returns the control text when a kind 2 body is a JSON object without a signature, else nil.
+    static func unsignedControlText(_ payload: Data) -> String? {
+        guard let text = String(data: payload, encoding: .utf8),
+              let obj = (try? JSONSerialization.jsonObject(with: payload)) as? [String: Any],
+              obj["sig"] == nil else { return nil }
+        return text
+    }
+
     func receiveSSE(_ event: [String: Any], nowMs: Int64) -> Event? {
         guard Set(event.keys) == ["t", "d"], event["t"] as? String == "c",
               let encoded = event["d"] as? String,
@@ -45,6 +55,9 @@ final class VoiceV4RelayReceive {
               blob.base64EncodedString() == encoded,
               let decoded = BeamioVoiceV4.decodeRelayBlob(blob: blob, sid: sid,
                   keyBase64: keyBase64, channel: channel) else { return nil }
+        if decoded.kind == 2, let text = Self.unsignedControlText(decoded.payload) {
+            return .unsignedControl(text: text)
+        }
         if decoded.kind == 2 {
             switch gate.admitDecodedControl(decoded, channelSid: sid,
                                             direction: "incoming", nowMs: nowMs) {
@@ -57,6 +70,6 @@ final class VoiceV4RelayReceive {
             }
         }
         guard gate.admitDecodedMedia(decoded) else { return nil }
-        return .media(kind: decoded.kind, sequence: decoded.sequence, payload: decoded.payload)
+        return .media(kind: decoded.kind, sequence: decoded.sequence, captureMs: decoded.captureMs, payload: decoded.payload)
     }
 }

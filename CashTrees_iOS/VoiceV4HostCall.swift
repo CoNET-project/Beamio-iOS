@@ -1,5 +1,7 @@
 import ConetChatSDK
+import CoreImage
 import Foundation
+import UIKit
 
 /// Classifies a CallKit end of an incoming ring. Pure: the caller supplies the ring length and whether the end was a
 /// silent local end, so no CallKit state is read here.
@@ -44,6 +46,11 @@ enum VoiceV4PeerEndRule {
 
 final class VoiceV4HostCall {
     static let shared = VoiceV4HostCall(verification: CashTrees_iOSApp.voiceV4Verification)
+
+    struct CallScreenIdentity: Equatable {
+        let tag: String
+        let address: String
+    }
 
     /// CallKit and the device media can be substituted together in the SI
     /// fixture. The host ledger, signer, bridge events and transports stay live.
@@ -117,6 +124,8 @@ final class VoiceV4HostCall {
         var deadline: Int64
         var generation: String?
         var started = false
+        /// Set when CallKit's answer path (answered) started this call. Used to keep in-app audio activation off CallKit calls.
+        var answeredByCallKit = false
         var shown = false
         var unlocked = false
         var authorized = false
@@ -124,8 +133,21 @@ final class VoiceV4HostCall {
         var unlockRequests = Set<Int>()
         var unlockInFlight: Int?
         var transport: VoiceV4RelayTransport?
+        var bv01Sender: BeamioVoiceBV01VideoSender?
+        var bv01Receiver: BeamioVoiceBV01VideoReceiver?
+        var opus: VoiceV4OpusMediaBridge?
+        var opusPump: DispatchSourceTimer?
+        /// Inbound audio routing (addendum rx-tx-decouple, rule 6). Receive depends on local Opus readiness, not the send mode.
+        var rxAudio = VoiceV4RxAudioRouter()
+        var opusFailed = false
+        var heartbeatsSeen = 0
+        var bopuDroppedUnavailable = 0
         var active = false
         var acceptSignature: String?
+        let ringingTitleGeneration = UUID()
+        var verifiedTag = ""
+        var shortAddress = ""
+        var finished = false
         var clearOwnOffer: (() -> Void)?
         var fetchedOffer: (armor: String, line: String)?
         /// Callee accept held until both own listens are ready (relay announce §5.2).
@@ -166,8 +188,12 @@ final class VoiceV4HostCall {
     private let answerFactory: VoiceV4HostAnswerFactory
     private let ringingSender: VoiceV4RingingSender
     private var call: Call?
-    private var audioActivated = false
+    private var audioGate = VoiceV4AudioStartGate()
+    /// True while the session this app activated for an in-app answer is ours to release.
+    private var appActivatedSession = false
     private var audioReorder: VoiceV4AudioReorderQueue?
+    private var captureMuted = false
+    private var opusGeneration: UInt64 = 0
     private var deadlineTimer: DispatchSourceTimer?
     /// Verified pre-answer cancels held until their ring window closes, keyed by "callId:sessionId".
     private var pendingCancels: [String: (from: String, until: Int64)] = [:]
@@ -175,16 +201,27 @@ final class VoiceV4HostCall {
     private var readyEoa: String?
     private let system: SystemIO
     private let relayIO: (String, String) -> VoiceV4RelayTransport.IO
+    private let updateVerifiedIdentity: (String, String, String, String) -> Void
+    private let fetchExactTag: (String, @escaping (String?) -> Void) -> Void
 
     init(verification: VoiceV4VerificationDependency,
          system: SystemIO = .callKit,
          audio: AudioIO = .device(),
          relayIO: @escaping (String, String) -> VoiceV4RelayTransport.IO = VoiceV4RelayTransport.liveIO,
-         ringingSender: VoiceV4RingingSender? = nil) {
+         ringingSender: VoiceV4RingingSender? = nil,
+         updateVerifiedIdentity: @escaping (String, String, String, String) -> Void = { callId, sessionId, _, _ in
+             BeamioVoipIncomingBootstrap.shared.callKit.refreshVerifiedV4RingingTitle(
+                 callId: callId, sessionId: sessionId)
+         },
+         fetchExactTag: @escaping (String, @escaping (String?) -> Void) -> Void = { address, completion in
+             BeamioTagAddressLookup.fetchExactTag(for: address, completion: completion)
+         }) {
         self.verification = verification
         self.system = system
         self.audio = audio
         self.relayIO = relayIO
+        self.updateVerifiedIdentity = updateVerifiedIdentity
+        self.fetchExactTag = fetchExactTag
         self.answerFactory = VoiceV4HostAnswerFactory(verification: verification)
         self.ringingSender = ringingSender ?? VoiceV4RingingSender(verification: verification)
     }
@@ -239,6 +276,7 @@ final class VoiceV4HostCall {
               runtimeReady(eoa: next.eoa), Self.now() < next.deadline else { return false }
         next.clearOwnOffer = reset
         call = next
+        audioGate.callBegan()
         startDeadline(for: next)
         return true
     }
@@ -384,6 +422,8 @@ final class VoiceV4HostCall {
 
     private func admitRinging(_ next: Call, offer: [String: Any], alreadyRinging: Bool) {
         call = next
+        audioGate.callBegan()
+        refreshVerifiedIdentity(for: next)
         startDeadline(for: next)
         let sendRinging = { [weak self, weak next] in
             guard let self, let next else { return }
@@ -413,6 +453,29 @@ final class VoiceV4HostCall {
             }
         } else {
             sendRinging()
+        }
+    }
+
+    /// `admitRinging` is reached only after the V4 offer was authenticated. Keep the short address immediately and
+    /// apply an exact tag only if the same live call still owns the asynchronous lookup result.
+    private func refreshVerifiedIdentity(for next: Call) {
+        let callId = next.callId
+        let sessionId = next.sessionId
+        next.shortAddress = BeamioIncomingAddressFormat.short(next.peer)
+        updateVerifiedIdentity(callId, sessionId, "", next.shortAddress)
+        fetchExactTag(next.peer) { [weak self, weak next] tag in
+            DispatchQueue.main.async {
+                guard let self, let next,
+                      self.call === next,
+                      self.call?.callId == callId,
+                      self.call?.sessionId == sessionId,
+                      next.callId == callId,
+                      next.sessionId == sessionId,
+                      !next.finished,
+                      let tag, !tag.isEmpty else { return }
+                next.verifiedTag = tag
+                self.updateVerifiedIdentity(callId, sessionId, tag, next.shortAddress)
+            }
         }
     }
 
@@ -479,12 +542,37 @@ final class VoiceV4HostCall {
         call?.callId == callId && call?.sessionId == sessionId
     }
 
+    func ringingTitleGeneration(callId: String, sessionId: String, owner: String) -> UUID? {
+        guard let call, call.role == .callee, call.callId == callId, call.sessionId == sessionId,
+              call.eoa == owner, !call.finished, !call.started, call.authorization.isValid(),
+              Self.current(owner), Self.now() < call.deadline else { return nil }
+        return call.ringingTitleGeneration
+    }
+
+    // During ringing, the live Call object is the generation. Unlock generation starts only on answer.
+    func verifiedRingingTitle(callId: String, sessionId: String, owner: String, generation: UUID) -> CallScreenIdentity? {
+        guard let call, ringingTitleGeneration(callId: callId, sessionId: sessionId, owner: owner) == generation,
+              !BeamioNativeVoiceSignaling.wasRemoteEnded(callId: callId, sessionId: sessionId, owner: owner),
+              !BeamioNativeVoiceSignaling.wasLocallyEnded(callId: callId, sessionId: sessionId, owner: owner),
+              !BeamioNativeVoiceSignaling.wasStrictEnded(callId: callId, sessionId: sessionId, owner: owner)
+        else { return nil }
+        return CallScreenIdentity(tag: call.verifiedTag, address: call.shortAddress)
+    }
+
+    func callScreenIdentity(callId: String, sessionId: String) -> CallScreenIdentity {
+        guard let call, !call.finished, call.callId == callId, call.sessionId == sessionId else {
+            return CallScreenIdentity(tag: "", address: "")
+        }
+        return CallScreenIdentity(tag: call.verifiedTag, address: call.shortAddress)
+    }
+
     func answered(callId: String, sessionId: String) -> Bool {
         guard let call, owns(callId: callId, sessionId: sessionId), call.role == .callee, !call.started,
               Self.current(call.eoa), Self.now() < call.deadline,
               verification.verifyOffer(call.offer, call.eoa, Self.now()),
               let generation = VoiceV4UnlockWaits.freshGeneration(),
               BeamioPasscodeSession.shared.bindIncomingCall(callId: callId, eoa: call.eoa) else { return false }
+        call.answeredByCallKit = true
         call.started = true
         call.generation = generation
         admitFetchedOffer(call)
@@ -539,9 +627,11 @@ final class VoiceV4HostCall {
                 guard let event = payload["event"] as? [String: Any], event["type"] as? String == "ack",
                       OfferV4Verifier.integer(event["reqId"]) == Int64(id) else { return }
                 DispatchQueue.main.async {
-                    guard let self, let call, self.call === call, self.pending(call, matching: command),
+                    guard let self, let call, self.call === call, call.matches(command),
                           call.unlockInFlight == id else { return }
+                    // A matching reply ends this attempt even if authorization is no longer current.
                     call.unlockInFlight = nil
+                    guard self.pending(call, matching: command) else { return }
                     var ack = event
                     ack["generation"] = generation
                     if event["ok"] as? Bool == true, var result = event["result"] as? [String: Any] {
@@ -582,6 +672,7 @@ final class VoiceV4HostCall {
         }
         reply(ack) { [weak self, weak call] in
             guard let self, let call, valid() else { return }
+            self.activateInAppAnswerAudio(for: call)
             let authorization = call.authorization
             let eoa = call.eoa
             let deadline = call.deadline
@@ -619,6 +710,21 @@ final class VoiceV4HostCall {
         }
     }
 
+    /// Activate the call session here only when CallKit did not answer this call
+    /// and didActivate has not arrived. CallKit-answered calls wait for didActivate. The engine and player start
+    /// when the call becomes active (`startAudio`), through the same once-per-call gate.
+    private func activateInAppAnswerAudio(for call: Call) {
+        guard VoiceV4InAppAudioPolicy.shouldActivateInApp(answeredByCallKit: call.answeredByCallKit,
+                                                          sessionActive: audioGate.sessionActive) else { return }
+        do {
+            try VoiceV4Audio.configureAndActivateCallSession()
+            audioGate.sessionActivated()
+            appActivatedSession = true
+        } catch {
+            NSLog("[VoiceV4Audio] in-app answer audio session activation failed: %@", error.localizedDescription)
+        }
+    }
+
     /// Ready/announce values from accept ev/eV: upper-case keyID of each channel's relayArmor (pin 77a3b5c).
     static func acceptRelays(_ accept: [String: Any]) -> [String: String] {
         var out: [String: String] = [:]
@@ -643,10 +749,22 @@ final class VoiceV4HostCall {
               let session = VoiceV4RuntimeSession(role: call.role, offer: call.offer,
                   accept: accept, eoa: call.eoa, generation: generation, nowMs: Self.now(),
                   verification: verification) else { return false }
+        var callerListenPick: [String: String] = [:]
+        if call.role == .caller {
+            guard self.call === call, call.generation == generation,
+                  let cvOffer = call.offer["cv"] as? [String: Any],
+                  let cVOffer = call.offer["cV"] as? [String: Any],
+                  let cvArmor = cvOffer["relayArmor"] as? String,
+                  let cVArmor = cVOffer["relayArmor"] as? String,
+                  let cvKey = VoiceV4RelayKeyIds.keyID(for: cvArmor), !cvKey.isEmpty,
+                  let cVKey = VoiceV4RelayKeyIds.keyID(for: cVArmor), !cVKey.isEmpty
+            else { return false }
+            callerListenPick = ["cv": cvKey, "cV": cVKey]
+        }
         let transport = VoiceV4RelayTransport(session: session, deadlineMs: call.deadline,
             io: relayIO(call.eoa, call.peer),
             announced: call.role == .caller ? Self.acceptRelays(accept) : [:],
-            listenPick: call.role == .callee ? Self.acceptRelays(accept) : [:],
+            listenPick: call.role == .callee ? Self.acceptRelays(accept) : callerListenPick,
             onOwnListensReady: { [weak self, weak call] in
                 guard let self, let call, self.call === call, let pending = call.pendingAccept else { return }
                 call.pendingAccept = nil
@@ -657,29 +775,35 @@ final class VoiceV4HostCall {
                 self.receive(event, for: call)
             }
         call.transport = transport
-        audioReorder?.close()
-        audioReorder = VoiceV4AudioReorderQueue { [weak self] frames in
-            guard let self else { return }
-            for frame in frames {
-                self.audio.play(frame.payload)
-                self.system.mediaReceived(0, frame.payload)
-            }
-        }
+        makeAudioReorder()
         call.acceptSignature = signature
         transport.start()
         return true
     }
 
+    /// CallKit didActivate (true) or didDeactivate (false).
     func audioActive(_ active: Bool) {
-        audioActivated = active
-        if active { startAudio() } else { audio.stop() }
+        if active {
+            audioGate.sessionActivated()
+            startAudio()
+        } else {
+            audioGate.sessionDeactivated()
+            audio.stop()
+        }
     }
 
-    func mute(_ muted: Bool) { audio.setMuted(muted) }
+    func mute(_ muted: Bool) {
+        captureMuted = muted
+        if muted { call?.opus?.resetTimeline() }
+        audio.setMuted(muted)
+    }
 
     private func startAudio() {
-        guard audioActivated, let call, call.active, Self.current(call.eoa) else { return }
-        audio.start { [weak call] payload in call?.transport?.sendMedia(payload, kind: 0) }
+        guard let call, call.active, Self.current(call.eoa), audioGate.claimStart(callActive: call.active) else { return }
+        audio.start { [weak self, weak call] payload in
+            guard let self, let call else { return }
+            self.sendCaptured(payload, call: call)
+        }
     }
 
     private func receive(_ event: VoiceV4RelayTransport.Event, for call: Call) {
@@ -690,15 +814,58 @@ final class VoiceV4HostCall {
             // Protocol 5A: the SDK admits the peer's post-connect voice_end only for a marked-active call.
             BeamioConetChatModule.voiceV4MarkActive(callId: call.callId, sessionId: call.sessionId)
             system.connected(call.callId, call.sessionId, call.role == .caller)
+            startOpus(call)
             startAudio()
             if let identity = call.identity {
                 send(identity.merging(["action": "voiceV4CallPhase", "phase": "active"]) { _, new in new })
             }
-        case .media(let kind, let sequence, let payload):
+        case .media(let kind, let sequence, let captureMs, let payload):
             if kind == 0 {
-                audioReorder?.accept(sequence: sequence, payload: payload)
+                let sourceBefore = call.rxAudio.source
+                let action = call.rxAudio.route(payload: payload, seq: sequence, localOpusAvailable: call.opus != nil && !call.opusFailed,
+                                                localOpusCommitted: call.opus?.media.audioUsesBOPU ?? false)
+                if call.rxAudio.source == .opus, sourceBefore != .opus {
+                    // Switching to the Opus source clears the PCM route's queue, so no two sources play together.
+                    makeAudioReorder()
+                }
+                switch action {
+                case .opusIngest:
+                    // The BOPU audio time is the authenticated CVC2 header captureMs (never `sequence`).
+                    call.opus?.ingest(payload, captureMs: captureMs, nowMs: VoiceV4OpusMediaBridge.monotonicMs())
+                    audioReorder?.markNonAudio(sequence: sequence)
+                case .bpcmReorder:
+                    audioReorder?.accept(sequence: sequence, payload: payload)
+                case .heartbeat:
+                    call.heartbeatsSeen += 1
+                    audioReorder?.markNonAudio(sequence: sequence)
+                case .dropOpusUnavailable:
+                    call.bopuDroppedUnavailable += 1
+                    audioReorder?.markNonAudio(sequence: sequence)
+                case .lateDropped:
+                    // Sent before the source switch and arrived late: dropped, no source or buffer change.
+                    audioReorder?.markNonAudio(sequence: sequence)
+                }
+            } else if kind == 1, VoiceV4VideoFrameRule.isBV01(payload) {
+                receiveBV01(payload, call: call)
             } else {
                 system.mediaReceived(kind, payload)
+            }
+        case .unsignedControl(let text):
+            guard call.active, call.opus != nil else { return }
+            let admission = BeamioVoiceV4.admitUnsignedMediaControl(text: text, callId: call.callId,
+                sessionId: call.sessionId, peerFrom: call.peer, active: true, nowMs: VoiceV4OpusMediaBridge.wallMs())
+            guard case .accepted(let type) = admission else { return }
+            if type == "voice_video_pli_v1" {
+                // The peer lost sync on our BV01 stream: the next frame becomes a keyframe (rate-limited in the SDK).
+                let sender = call.bv01Sender
+                let nowMs = VoiceV4OpusMediaBridge.wallMs()
+                Self.bv01Queue.async { _ = sender?.respondToPli(nowMs: nowMs) }
+                return
+            }
+            guard type == "voice_media_caps_v1" else { return }
+            if let reply = call.opus?.media.applyPeerCaps(text, peerFrom: call.peer,
+                                                          nowMs: VoiceV4OpusMediaBridge.wallMs()) {
+                sendControl(reply, call: call)
             }
         case .nonAudio(let sequence):
             audioReorder?.markNonAudio(sequence: sequence)
@@ -709,7 +876,164 @@ final class VoiceV4HostCall {
         }
     }
 
+    private func sendCaptured(_ payload: Data, call: Call) {
+        guard let bridge = call.opus else {
+            call.transport?.sendMedia(payload, kind: 0)
+            return
+        }
+        _ = bridge.media.frameBoundary()
+        VoiceV4HostCall.setBV01Send(bridge.media.videoUsesBV01)
+        guard VoiceV4OpusMediaBridge.captureRoute(bopuCommitted: bridge.media.audioUsesBOPU,
+                                                  muted: captureMuted) == .bopu else {
+            bridge.resetTimeline()
+            call.transport?.sendMedia(payload, kind: 0)
+            return
+        }
+        let pcm = VoiceV4OpusMediaBridge.samples(
+            fromLittleEndian: payload.dropFirst(VoiceV4OpusMediaBridge.bpcmHeaderBytes))
+        do {
+            for frame in try bridge.encodeCapture(pcm) {
+                call.transport?.sendMedia(frame.container, kind: 0, captureMs: Int64(frame.tickMs))
+            }
+        } catch {
+            opusFailed(bridge, call: call)
+        }
+    }
+
+    private func makeAudioReorder() {
+        audioReorder?.close()
+        audioReorder = VoiceV4AudioReorderQueue { [weak self] frames in
+            guard let self else { return }
+            for frame in frames {
+                self.audio.play(frame.payload)
+                self.system.mediaReceived(0, frame.payload)
+            }
+        }
+    }
+
+    private func sendControl(_ text: String, call: Call) {
+        call.transport?.sendMedia(Data(text.utf8), kind: 2)
+    }
+
+    private func opusFailed(_ bridge: VoiceV4OpusMediaBridge, call: Call) {
+        call.opusFailed = true
+        if let text = bridge.media.localAudioCodecFailed(nowMs: VoiceV4OpusMediaBridge.wallMs()) {
+            sendControl(text, call: call)
+        }
+    }
+
+    private func startOpus(_ call: Call) {
+        guard call.opus == nil else { return }
+        opusGeneration += 1
+        guard let bridge = try? VoiceV4OpusMediaBridge(generation: opusGeneration) else { return }
+        call.opus = bridge
+        // BV01 is announced only in a V4 call that has the BV01 path wired (r3b).
+        BeamioVoiceBV01.advertiseEnabled = true
+        bridge.media.markActive(callId: call.callId, sessionId: call.sessionId, localAddress: call.eoa,
+                                nowMs: VoiceV4OpusMediaBridge.wallMs())
+        let period = VoiceV4OpusMediaBridge.frameMs
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        call.opusPump = timer
+        timer.schedule(deadline: .now() + .milliseconds(Int(period)), repeating: .milliseconds(Int(period)))
+        timer.setEventHandler { [weak self, weak call] in
+            guard let self, let call, !call.finished, let bridge = call.opus else { return }
+            if let text = bridge.media.capsDue(nowMs: VoiceV4OpusMediaBridge.wallMs()) {
+                self.sendControl(text, call: call)
+            }
+            do {
+                // The pump runs on the playout clock. While the PCM route is the source, its output is discarded,
+                // which empties the Opus buffer (addendum rx-tx-decouple, rule 3).
+                let pcm = try bridge.playout(nowMs: VoiceV4OpusMediaBridge.monotonicMs())
+                if call.rxAudio.source == .opus, !pcm.isEmpty { self.audio.play(VoiceV4OpusMediaBridge.playoutPayload(pcm, rate: VoiceV4OpusMediaBridge.hostRate)) }
+            } catch {
+                self.opusFailed(bridge, call: call)
+            }
+        }
+        timer.resume()
+    }
+
     func sendVideo(_ payload: Data) { sendMedia(payload, kind: 1) }
+
+    /// Serial queue for BV01 encode and PLI response. Keeps the encoder off the main queue.
+    private static let bv01Queue = DispatchQueue(label: "beamio.voice.v4.bv01")
+    private static let bv01Lock = NSLock()
+    private static var bv01SendOn = false
+    private static let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+
+    /// True while the current V4 call's committed video decision is BV01. The capture queue reads it per frame.
+    static var bv01SendActive: Bool {
+        bv01Lock.lock()
+        defer { bv01Lock.unlock() }
+        return bv01SendOn
+    }
+
+    static func setBV01Send(_ on: Bool) {
+        bv01Lock.lock()
+        defer { bv01Lock.unlock() }
+        bv01SendOn = on
+    }
+
+    /// BV01 send (r3b): one camera pixel buffer becomes one whole frame on the V4 video channel, or nothing.
+    /// Slots are reserved before encoding; a frame the transport cannot take whole is skipped without encoding.
+    func sendVideoPixelBuffer(_ pixel: CVPixelBuffer) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let call = self.call, call.active, Self.current(call.eoa),
+                  let bridge = call.opus, let transport = call.transport,
+                  VoiceV4VideoFrameRule.mayEncode(videoUsesBV01: bridge.media.videoUsesBV01,
+                                                  freeSlots: transport.videoSlots.free),
+                  transport.videoSlots.reserve(VoiceV4VideoFrameRule.frameMaxPackets) else { return }
+            let sender = call.bv01Sender ?? BeamioVoiceBV01VideoSender()
+            call.bv01Sender = sender
+            let nowMs = VoiceV4OpusMediaBridge.wallMs()
+            Self.bv01Queue.async {
+                let packets: [[UInt8]]
+                do {
+                    packets = try sender.packets(for: pixel, captureMs: UInt64(max(0, nowMs)), nowMs: nowMs)
+                } catch {
+                    transport.videoSlots.release(VoiceV4VideoFrameRule.frameMaxPackets)
+                    return
+                }
+                let spare = VoiceV4VideoFrameRule.frameMaxPackets - packets.count
+                if spare > 0 { transport.videoSlots.release(spare) }
+                guard !packets.isEmpty else { return }
+                transport.sendReservedVideoFrame(packets.map { Data($0) }, captureMs: nowMs) {
+                    // Post-encode drop (r3c): the next frame must be a keyframe; the SDK rate-limits the request.
+                    Self.bv01Queue.async { _ = sender.respondToPli(nowMs: VoiceV4OpusMediaBridge.wallMs()) }
+                }
+            }
+        }
+    }
+
+    /// Serial queue for BV01 reassembly, decode and the keyframe check (r3c). Audio stays on the main queue.
+    private static let bv01RxQueue = DispatchQueue(label: "beamio.voice.v4.bv01.rx")
+
+    /// BV01 receive (r3c): the SDK reassembles and decodes on `bv01RxQueue`, never on the main queue that carries audio.
+    /// Pictures and the keyframe request return to main; the request goes out through `sendControl`.
+    private func receiveBV01(_ payload: Data, call: Call) {
+        let rx = call.bv01Receiver ?? BeamioVoiceBV01VideoReceiver()
+        call.bv01Receiver = rx
+        let callId = call.callId
+        let sessionId = call.sessionId
+        let from = call.eoa
+        let atMs = VoiceV4OpusMediaBridge.wallMs()
+        let packet = [UInt8](payload)
+        Self.bv01RxQueue.async {
+            let pictures = rx.ingest(packet: packet, callId: callId, direction: "peer", atMs: atMs)
+            let pliText = rx.takePliControlIfAllowed(callId: callId, sessionId: sessionId, from: from, nowMs: atMs)
+            var images: [UIImage] = []
+            for pixel in pictures {
+                let ci = CIImage(cvPixelBuffer: pixel)
+                if let cg = Self.ciContext.createCGImage(ci, from: ci.extent) {
+                    images.append(UIImage(cgImage: cg))
+                }
+            }
+            DispatchQueue.main.async { [weak self, weak call] in
+                guard let self, let call, !call.finished, self.call === call else { return }
+                for image in images { BeamioNativeVoiceChannel.shared.deliverV4DecodedVideo(image) }
+                VoiceV4BV01Control.forward(pliText) { self.sendControl($0, call: call) }
+            }
+        }
+    }
 
     func sendMedia(_ payload: Data, kind: UInt8) {
         guard let call, Self.current(call.eoa) else { return }
@@ -769,20 +1093,34 @@ final class VoiceV4HostCall {
     private func finish(_ call: Call, cause: VoiceV4RuntimeSession.Terminal?, endSystem: Bool = true,
                         fulfill: (() -> Void)? = nil) {
         guard self.call === call else { return }
+        call.finished = true
         BeamioConetChatModule.voiceV4MarkEnded(callId: call.callId, sessionId: call.sessionId)
         self.call = nil
         call.authorization.cancel()
         deadlineTimer?.cancel()
         deadlineTimer = nil
+        call.opusPump?.cancel()
+        call.opusPump = nil
+        call.opus?.close()
+        call.opus = nil
+        call.bv01Sender = nil
+        call.bv01Receiver = nil
+        VoiceV4HostCall.setBV01Send(false)
+        // advertiseEnabled is read only by the SDK caps gate (canAdvertise); it is cleared when the V4 call ends (r3c).
+        BeamioVoiceBV01.advertiseEnabled = false
         audio.stop()
         audioReorder?.close()
         audioReorder = nil
         audio.setMuted(false)
-        audioActivated = false
+        audioGate.callEnded()
         system.closeSurface(call.callId)
         if endSystem { system.end(call.callId, call.sessionId) }
         fulfill?()
         if call.started { system.deactivateAudio() }
+        if VoiceV4InAppAudioPolicy.shouldReleaseOwnSession(appActivated: appActivatedSession) {
+            appActivatedSession = false
+            VoiceV4Audio.releaseOwnCallSession()
+        }
 
         BeamioNativeVoiceSignaling.markStrictEnded(callId: call.callId, sessionId: call.sessionId, owner: call.eoa)
         call.transport?.stop(notifyPeer: cause == .localHangup && call.active && Self.current(call.eoa))
