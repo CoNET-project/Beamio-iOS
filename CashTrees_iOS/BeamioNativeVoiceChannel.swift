@@ -514,6 +514,19 @@ final class BeamioNativeVoiceChannel: NSObject {
 		return body
 	}
 
+	/// BV01 pictures decoded on the V4 path (r3b) go to the same remote video sink as the JPEG path.
+	func deliverV4DecodedVideo(_ image: UIImage) {
+		queue.async { [weak self] in
+			guard let self else { return }
+			let frame = self.onRemoteVideoFrame
+			let on = self.onPeerVideoEnabled
+			DispatchQueue.main.async {
+				on?(true)
+				frame?(image)
+			}
+		}
+	}
+
 	func deliverV4Video(_ payload: Data) {
 		queue.async { [weak self] in
 			guard let self, let image = Self.decodeWireVideo(payload)?.image else { return }

@@ -1,7 +1,11 @@
-# Written by scripts/syncEmbeddedPwaZipToNativeShells.sh at 2026-12-14T07:19:47Z. Do not edit by hand.
-zip_sha256=eb67de9cb2b1ee2b9c1be4177c5855f11dfb8407cfe974b4eb79b2a2d243a5e2
-zip_ver=0.53.85
-classification=approved
-approved_ver=0.53.85
-approved_sha256=eb67de9cb2b1ee2b9c1be4177c5855f11dfb8407cfe974b4eb79b2a2d243a5e2
-approval_record=Peter-call_29066698-20261214-web-0.53.85-live;call_aebfa0f3-local-frozen-0.53.85
+# Written by scripts/syncEmbeddedPwaZipToNativeShells.sh at 2026-12-18T03:44:40Z. Do not edit by hand.
+zip_sha256=1bd1519e8f274b4cf96cc97ebd399352df021104c3a629f474139f9659586c25
+zip_ver=0.53.95
+classification=delegated-freeze
+freeze_manifest=pwa-freeze-manifest.json
+freeze_manifest_sha256=4ff488f15ad318abbc9402265359af4e5f67237464cfea4bcd5552bd11bad8a2
+freeze_ver=0.53.95
+freeze_zip_sha256=1bd1519e8f274b4cf96cc97ebd399352df021104c3a629f474139f9659586c25
+delegated_pass_json_sha256=294a8ec7e94ca6cd5111a074ab010c60ecb2ed5fbb1ca269deec257c27da0cdc
+delegated_approval_txt_sha256=8f8e01e77f4cf06ecabb0cb1cd4b871d4685ba651489aa32ac5109c26ea9b3da
+delegated_checker_sha256=26a43f7f19c3557bb673215815ffdf2a905aed70db2a2c560b4fe5e8c555b270

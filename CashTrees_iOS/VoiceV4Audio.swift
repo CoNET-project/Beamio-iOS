@@ -84,6 +84,10 @@ final class VoiceV4Audio {
         player = nil
         outgoing.removeAll()
         playbackFrames = 0
+        heldBlocks = []
+        heldFrames = 0
+        prefilling = true
+        holdToken += 1
         emit = nil
     }
 
@@ -92,8 +96,14 @@ final class VoiceV4Audio {
         if value { outgoing.removeAll() }
     }
 
+    private let prefillFrames = 3840
+    private var heldBlocks: [(buffer: AVAudioPCMBuffer, frames: Int)] = []
+    private var heldFrames = 0
+    private var holdToken = 0
+    private var prefilling = true
+
     func play(_ payload: Data) {
-        guard let player, payload.starts(with: Data("BPCM".utf8)),
+        guard player != nil, payload.starts(with: Data("BPCM".utf8)),
               let pcm = BeamioNativeVoiceChannel.decodeWirePcm(payload) else { return }
         let frames = pcm.count / 2
         guard frames > 0, playbackFrames + frames <= 16_000,
@@ -106,11 +116,43 @@ final class VoiceV4Audio {
             output[i] = Float(Int16(bitPattern: sample)) / 32768
         }
         playbackFrames += frames
+        guard prefilling else {
+            enqueue(buffer, frames: frames)
+            return
+        }
+        if heldBlocks.isEmpty { startHoldDeadline() }
+        heldBlocks.append((buffer: buffer, frames: frames))
+        heldFrames += frames
+        if heldFrames >= prefillFrames { releaseHeld() }
+    }
+
+    private func startHoldDeadline() {
+        holdToken += 1
+        let token = holdToken
+        let current = generation
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(160)) { [weak self] in
+            guard let self, self.generation == current, self.holdToken == token, self.prefilling else { return }
+            self.releaseHeld()
+        }
+    }
+
+    private func releaseHeld() {
+        holdToken += 1
+        prefilling = false
+        let blocks = heldBlocks
+        heldBlocks = []
+        heldFrames = 0
+        for block in blocks { enqueue(block.buffer, frames: block.frames) }
+    }
+
+    private func enqueue(_ buffer: AVAudioPCMBuffer, frames: Int) {
+        guard let player else { return }
         let current = generation
         player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
             DispatchQueue.main.async {
                 guard let self, self.generation == current else { return }
                 self.playbackFrames = max(0, self.playbackFrames - frames)
+                if self.playbackFrames == self.heldFrames { self.prefilling = true }
             }
         }
     }

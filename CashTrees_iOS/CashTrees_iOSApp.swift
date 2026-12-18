@@ -146,7 +146,7 @@ final class CashTreesAppDelegate: NSObject, UIApplicationDelegate, UNUserNotific
         _ application: UIApplication,
         supportedInterfaceOrientationsFor window: UIWindow?
     ) -> UIInterfaceOrientationMask {
-        UIDevice.current.userInterfaceIdiom == .pad ? .all : .portrait
+        UIDevice.current.userInterfaceIdiom == .pad ? .all : BeamioInCallOrientation.phoneMask
     }
 
     func application(

@@ -14,9 +14,10 @@ if [[ -n "$(git -C "$sdk_dir" status --porcelain)" ]]; then
 fi
 # Linked-tree check. The checks above are kept unchanged.
 # Fail-closed: the SDK directory is read from the project's own ConetChatSDK package reference, not from a fixed path.
-# Pin: the pushed SDK main. Its relay-key helpers are internal there; the host keeps its own failure code and key-id
-# lookup, and the full relay-key check stays inside the SDK's offer and accept verification (asserted below).
-pin_commit="1c8c03fcf126b3c33342fc204a5951e6ac4cea86"
+# Pin (formal release tag v0.2.5 of chat-sdk-ios): the PUSHED SDK commit 730cbbf60e577e9d757d514a959da4c655cf58c6, read back from the remote main and the tag.
+# Formal tag pin. Relay-key checks below are unchanged.
+pin_commit="730cbbf60e577e9d757d514a959da4c655cf58c6"
+pin_tag="v0.2.5"
 script_root="$(cd "$(dirname "$0")/.." && pwd -P)"
 pbxproj="$script_root/CashTrees_iOS.xcodeproj/project.pbxproj"
 if [[ ! -r "$pbxproj" ]]; then
@@ -64,6 +65,10 @@ if [[ "$linked_head" != "$pin_commit" ]]; then
   echo "Linked Voice V4 SDK check: revision mismatch: pinned $pin_commit, linked $linked_head ($linked_dir)" >&2
   exit 1
 fi
+if ! tag_commit="$(git -C "$linked_dir" rev-parse --verify --quiet "refs/tags/$pin_tag^{commit}")" || [[ "$tag_commit" != "$pin_commit" ]]; then
+  echo "Linked Voice V4 SDK check: formal tag $pin_tag does not resolve to $pin_commit in $linked_dir" >&2
+  exit 1
+fi
 if ! linked_status="$(git -C "$linked_dir" status --porcelain)"; then
   echo "Linked Voice V4 SDK check: git status failed in linked worktree: $linked_dir" >&2
   exit 1
@@ -99,5 +104,5 @@ if ! grep -Fq 'static let relayKeyCheckFailed = "relay_key_check_failed"' "$sdk_
   echo "Linked Voice V4 SDK check: pinned SDK lacks the relay-key check in offer or accept verification: $linked_dir" >&2
   exit 1
 fi
-echo "Linked Voice V4 SDK pinned: $linked_dir @ $linked_head"
+echo "Linked Voice V4 SDK pinned: $linked_dir @ $linked_head (tag $pin_tag)"
 echo "Voice V4 iOS SDK r5 verified: $actual"

@@ -266,9 +266,12 @@ final class CashTreesWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegat
 
     /// PWA mnemonic sync and native preread are routed through a native-origin trust gate.
     private let pwaWalletSyncGate = PwaWalletSyncGate(engine: PwaWalletSyncSdkEngine())
-    private let voiceV4OfferLedger = VoiceV4OfferLedger()
+    private let voiceV4OfferLedger = VoiceV4OfferLedger(verification: CashTrees_iOSApp.voiceV4Verification)
     private let voiceV4EphemeralBridge = VoiceV4EphemeralBridge()
-    private lazy var voiceV4OfferFactory = VoiceV4HostOfferFactory(ledger: voiceV4OfferLedger)
+    private lazy var voiceV4OfferFactory = VoiceV4HostOfferFactory(
+        ledger: voiceV4OfferLedger, verification: CashTrees_iOSApp.voiceV4Verification)
+    private var imageDocument = ChatImageDocument()
+    private var fileDocument = ChatFileDocument()
     private var voiceV4Page = UUID()
     private var boundVoiceV4DocumentId: String?
 
@@ -315,7 +318,6 @@ final class CashTreesWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegat
 
     override init() {
         super.init()
-        CashTreesNativeRecoveryRoute.installOnce()
         CashTreesG0PrivacyShield.shared.installOnce()
         CashTreesNativeAccountCreateRoute.installOnce()
         // Every cold start, before the WebView exists: keep the page's website data out of backups (the flag comes back after a rebuild).
@@ -336,6 +338,9 @@ final class CashTreesWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegat
                 "callId": callId,
                 "sessionId": sessionId,
             ])
+        }
+        BeamioVoipIncomingBootstrap.shared.callKit.nativeCallLiveObserver = { [weak self] live in
+            self?.dispatchIOSBridgeJsonToWeb(BeamioNativeCallLiveWire.event(live: live))
         }
         becameActiveObserver = NotificationCenter.default.addObserver(
             forName: UIApplication.didBecomeActiveNotification,
@@ -843,8 +848,7 @@ final class CashTreesWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegat
             committedMainDocumentURL = nil
         }
         pendingMainDocumentTreeSHA256 = nil
-        // A new main document: the page that opened a recovery session is gone.
-        CashTreesRecoverySession.shared.reset()
+        // A new main document: the page that opened an account creation is gone.
         CashTreesAccountCreateSession.shared.pageLeft()
     }
 
@@ -885,7 +889,7 @@ final class CashTreesWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegat
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         resetVoiceV4Document()
         cancelWebContentLivenessProbe()
-        CashTreesRecoverySession.shared.reset()
+        BeamioVoipIncomingBootstrap.shared.callKit.clearPreparedDialReservations()
         CashTreesAccountCreateSession.shared.pageLeft()
         webContentProcessNeedsReload = true
         initialWebRenderReadySignaled = false
@@ -895,6 +899,10 @@ final class CashTreesWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegat
     }
 
     private func resetVoiceV4Document() {
+        imageDocument.invalidate()
+        imageDocument = ChatImageDocument()
+        fileDocument.invalidate()
+        fileDocument = ChatFileDocument()
         voiceV4Page = UUID()
         boundVoiceV4DocumentId = nil
         VoiceV4HostCall.shared.pageGone()
@@ -1157,10 +1165,9 @@ final class CashTreesWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegat
         let nfcEsc = esc(nfcStatus)
         let verEsc = esc(embeddedVer)
         let pendingEsc = esc(pendingVer)
-        // The PWA recovery page hands its input to the headless engine (nativeRecoverySubmit / nativeRecoveryCancel).
-        let recoveryCaps = "window.__CT_IOS_CAPS__=Object.assign(window.__CT_IOS_CAPS__||{},{'\(CashTreesRecoveryBridge.capability)':true,'\(CashTreesAccountCreateBridge.capability)':true});"
+        let capabilityScript = CashTreesIOSCapabilities.assignmentScript()
         return """
-        \(recoveryCaps)
+        \(capabilityScript)
 
         window.__CT_IOS_NFC_STATUS__='\(nfcEsc)';
         window.__CT_EMBEDDED_PWA_VER__='\(verEsc)';
@@ -1223,16 +1230,6 @@ final class CashTreesWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegat
                 requestId:payload.requestId||''
               });
             },
-            nativeRecoverySubmit:function(payload){
-              payload=payload||{};
-              var m={action:'nativeRecoverySubmit',path:payload.path};
-              if(payload.path==='code'){m.code=payload.code;}
-              else if(payload.path==='account'){m.name=payload.name;m.password=payload.password;}
-              window.webkit.messageHandlers[H].postMessage(m);
-            },
-            nativeRecoveryCancel:function(){
-              window.webkit.messageHandlers[H].postMessage({action:'nativeRecoveryCancel'});
-            },
             accountCreateRegister:function(payload){
               payload=payload||{};
               window.webkit.messageHandlers[H].postMessage({action:'accountCreateRegister',reqId:payload.reqId,tag:payload.tag,password:payload.password});
@@ -1272,6 +1269,9 @@ final class CashTreesWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegat
                 dialId:payload.dialId||'',
                 tapAt:Number(payload.tapAt)||0
               });
+            },
+            voiceV4NativeCallLiveQuery:function(){
+              window.webkit.messageHandlers[H].postMessage({action:'voiceV4NativeCallLiveQuery'});
             },
             cancelPreparedSystemCall:function(payload){
               payload=payload||{};
@@ -1449,35 +1449,8 @@ final class CashTreesWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegat
               window.webkit.messageHandlers[H].postMessage({
                 action:'chatModuleCommand',
                 command:command,
-                voiceV4DocumentId:command.generation===undefined?null:voiceV4DocumentId
+                voiceV4DocumentId:command.generation===undefined&&command.type!=='chatImageUpload'&&command.type!=='chatFileUpload'?null:voiceV4DocumentId
               });
-            },
-            passcodeProvision:function(payload){
-              payload=payload||{};
-              window.webkit.messageHandlers[H].postMessage({action:'chatModuleCommand',command:{type:'passcodeProvision',reqId:payload.reqId,eoa:payload.eoa||'',phrase:payload.phrase||'',passcode:payload.passcode||''}});
-            },
-            passcodeUnlock:function(payload){
-              payload=payload||{};
-              var command={type:'passcodeUnlock',reqId:payload.reqId,eoa:payload.eoa||'',passcode:payload.passcode||''};
-              if(payload.callId) command.callId=payload.callId;
-              if(payload.generation!==undefined) { command.sessionId=payload.sessionId; command.generation=payload.generation; }
-              window.webkit.messageHandlers[H].postMessage({action:'chatModuleCommand',command:command,voiceV4DocumentId:payload.generation===undefined?null:voiceV4DocumentId});
-            },
-            passcodeChange:function(payload){
-              payload=payload||{};
-              window.webkit.messageHandlers[H].postMessage({action:'chatModuleCommand',command:{type:'passcodeChange',reqId:payload.reqId,eoa:payload.eoa||'',oldPasscode:payload.oldPasscode||'',newPasscode:payload.newPasscode||''}});
-            },
-            passcodeDisable:function(payload){
-              payload=payload||{};
-              window.webkit.messageHandlers[H].postMessage({action:'chatModuleCommand',command:{type:'passcodeDisable',reqId:payload.reqId,eoa:payload.eoa||'',passcode:payload.passcode||''}});
-            },
-            nativeRepairProvide:function(payload){
-              payload=payload||{};
-              window.webkit.messageHandlers[H].postMessage({action:'chatModuleCommand',command:{type:'nativeRepairProvide',reqId:payload.reqId,eoa:payload.eoa||'',phrase:payload.phrase||'',passcode:payload.passcode||'',requestReqId:payload.requestReqId}});
-            },
-            passcodeStatus:function(payload){
-              payload=payload||{};
-              window.webkit.messageHandlers[H].postMessage({action:'chatModuleCommand',command:{type:'passcodeStatus',reqId:payload.reqId,eoa:payload.eoa||''}});
             },
             endSystemCall:function(payload){
               payload=payload||{};
@@ -1638,23 +1611,9 @@ final class CashTreesWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegat
             }
             return
         }
-        // The PWA recovery page's input goes to the headless engine. Main frame, fixed local origin and bundle trust, each checked, or origin_refused.
-        // The body is never logged; the answer carries the action and the outcome only.
-        if CashTreesRecoveryBridge.handles(action) {
-            let trusted = CashTreesRecoveryBridge.isTrustedSource(
-                isMainFrame: frame.isMainFrame,
-                scheme: frame.securityOrigin.protocol,
-                host: frame.securityOrigin.host,
-                port: frame.securityOrigin.port,
-                bundleTrusted: trustedNativeSource
-            )
-            let answer = CashTreesRecoveryBridge.answer(action: action, body: body, trusted: trusted, session: CashTreesRecoverySession.shared)
-            dispatchIOSBridgeJsonToWeb(answer)
-            return
-        }
         // New-account onboarding on the PWA page: accountCreateRegister and secureScreen, with the same per-message source checks.
         if CashTreesAccountCreateBridge.handles(action) {
-            let trusted = CashTreesRecoveryBridge.isTrustedSource(
+            let trusted = CashTreesAccountCreateBridge.isTrustedSource(
                 isMainFrame: frame.isMainFrame,
                 scheme: frame.securityOrigin.protocol,
                 host: frame.securityOrigin.host,
@@ -1866,22 +1825,40 @@ final class CashTreesWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegat
             DispatchQueue.main.async { [weak self] in
                 self?.presentPhotoPicker(requestId: requestId)
             }
+        case "voiceV4NativeCallLiveQuery":
+            dispatchIOSBridgeJsonToWeb(BeamioNativeCallLiveWire.queryReply(
+                live: BeamioVoipIncomingBootstrap.shared.callKit.hasNativeCallNow()
+            ))
         case "prepareSystemCall":
             // Dial pressed: show the native call screen ("Calling…") at once
             // while the PWA still resolves routes and builds the offer.
             let prepareId = body["prepareId"] as? String ?? ""
             let peerAddress = body["peerAddress"] as? String ?? ""
             DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                if BeamioPrepareDialerReply.wantsAnswer(prepareId: prepareId) {
+                    let manager = BeamioVoipIncomingBootstrap.shared.callKit
+                    guard manager.admitPreparedDial(prepareId: prepareId) else {
+                        _ = self.dropPreparedScreen(prepareId: prepareId)
+                        _ = BeamioInCallScreenModel.shared.cancelPrepared(prepareId: prepareId)
+                        self.dispatchIOSBridgeJsonToWeb(BeamioPrepareDialerReply.answer(prepareId: prepareId, busy: true))
+                        return
+                    }
+                    self.schedulePreparedScreen(prepareId: prepareId, address: peerAddress)
+                    self.dispatchIOSBridgeJsonToWeb(BeamioPrepareDialerReply.answer(prepareId: prepareId, busy: false))
+                    return
+                }
                 // The screen waits until the page has handed the signed, encrypted
                 // offer to us (`postPgpCiphertext` purpose voice-offer), at most
                 // 0.6 s: covering the WebView at once slowed the page's offer work
                 // (dial → mailbox 5.6 s median, 1.4 s when it finished first).
-                self?.schedulePreparedScreen(prepareId: prepareId, address: peerAddress)
+                self.schedulePreparedScreen(prepareId: prepareId, address: peerAddress)
             }
         case "cancelPreparedSystemCall":
             let prepareId = body["prepareId"] as? String ?? ""
             let error = (body["error"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             DispatchQueue.main.async { [weak self] in
+                BeamioVoipIncomingBootstrap.shared.callKit.releasePreparedDial(prepareId: prepareId)
                 if error.isEmpty, self?.dropPreparedScreen(prepareId: prepareId) == true {
                     // Cancelled before the screen was shown: nothing to close.
                     return
@@ -1908,8 +1885,13 @@ final class CashTreesWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegat
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.voiceV4Page == voiceDocument.generation else { return }
                     _ = self.dropPreparedScreen(prepareId: prepareId)
-                    let started = !BeamioInCallScreenModel.shared.wasPrepareCancelled(prepareId) &&
-                        VoiceV4HostCall.shared.startOutgoing(body)
+                    let cancelled = BeamioInCallScreenModel.shared.wasPrepareCancelled(prepareId)
+                    BeamioVoipIncomingBootstrap.shared.callKit.releasePreparedDial(prepareId: prepareId)
+                    if !cancelled, !BeamioVoipIncomingBootstrap.shared.admitOutgoingDial(callId: callId, sessionId: sessionId) {
+                        _ = BeamioInCallScreenModel.shared.cancelPrepared(prepareId: prepareId)
+                        return
+                    }
+                    let started = !cancelled && VoiceV4HostCall.shared.startOutgoing(body)
                     if !started { _ = BeamioInCallScreenModel.shared.cancelPrepared(prepareId: prepareId) }
                     replyVoiceV4(["action": started ? "callDialerStarted" : "callDialerFailed",
                                   "callId": callId, "sessionId": sessionId])
@@ -1943,6 +1925,14 @@ final class CashTreesWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegat
                         sessionId: sessionId
                     )
                     return
+                }
+                if isDial {
+                    BeamioVoipIncomingBootstrap.shared.callKit.releasePreparedDial(prepareId: prepareId)
+                    guard BeamioVoipIncomingBootstrap.shared.admitOutgoingDial(callId: callId, sessionId: sessionId) else {
+                        _ = self?.dropPreparedScreen(prepareId: prepareId)
+                        _ = BeamioInCallScreenModel.shared.cancelPrepared(prepareId: prepareId)
+                        return
+                    }
                 }
                 // No offer signal came (older page): show the waiting screen now.
                 self?.presentPreparedScreen(reason: "start", prepareId: prepareId)
@@ -2179,10 +2169,44 @@ final class CashTreesWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegat
         case "chatModuleCommand":
             let command = ChatApiBaseOverride.apply(body["command"] as? [String: Any] ?? body)
             if let type = command["type"] as? String,
-               ["passcodeUnlock", "nativeIdentityCheck"].contains(type), command["generation"] != nil {
+               type == "nativeIdentityCheck", command["generation"] != nil {
                 guard voiceDocument != nil else { return }
                 VoiceV4HostCall.shared.unlock(command) { ack in
                     replyVoiceV4(["action": "chatModuleEvent", "event": ack])
+                }
+                return
+            }
+            if command["type"] as? String == "chatImageUpload" {
+                guard let document=voiceDocument, currentDocumentPasscodeProxy() != nil,
+                      PasscodeCommandWhitelist.refusal(for:command)==nil,
+                      let rid=command["reqId"] as? Int else {return}
+                let scope=imageDocument
+                DispatchQueue.global(qos:.userInitiated).async { [weak self] in
+                    BeamioConetChatModule.handleImageUpload(command,document:scope) { [weak self] payload in
+                        DispatchQueue.main.async {
+                            guard let self, self.imageDocument === scope,
+                                  let ack=payload["event"] as? [String:Any], ack["type"] as? String == "ack",
+                                  ack["reqId"] as? Int == rid else {return}
+                            self.dispatchIOSBridgeJsonToWeb(payload,voiceDocument:document)
+                        }
+                    }
+                }
+                return
+            }
+            if command["type"] as? String == "chatFileUpload" {
+                guard let document=voiceDocument, currentDocumentPasscodeProxy() != nil,
+                      PasscodeCommandWhitelist.refusal(for:command)==nil,
+                      let rid=command["reqId"] as? Int else {return}
+                let scope=fileDocument
+                DispatchQueue.global(qos:.userInitiated).async { [weak self] in
+                    BeamioConetChatModule.handleFileUpload(command,document:scope) { [weak self] payload in
+                        DispatchQueue.main.async {
+                            guard let self, self.fileDocument === scope,
+                                  let ack=payload["event"] as? [String:Any], ack["type"] as? String == "ack",
+                                  ack["reqId"] as? Int == rid else {return}
+                            self.dispatchIOSBridgeJsonToWeb(payload,voiceDocument:document)
+                        }
+                    }
                 }
                 return
             }
@@ -2255,10 +2279,6 @@ final class CashTreesWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegat
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 // Emit may be chatModuleEvent or chatModuleSignRequest (full bridge payload).
                 BeamioConetChatModule.handleCommand(command) { payload in
-                    if let callId = PasscodeUnlockResumeGate.matchingCallId(command: command, payload: payload) {
-                        // Only the matching successful call-bound unlock may resume an answer.
-                        BeamioNativeVoiceSignaling.resumeAwaitingAccept(callId: callId)
-                    }
                     DispatchQueue.main.async {
                         self?.dispatchIOSBridgeJsonToWeb(payload)
                     }
@@ -2601,7 +2621,17 @@ final class CashTreesWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegat
                     "action": "photoPicker",
                     "ok": false,
                     "requestId": requestId,
-                    "error": "file_read_failed",
+                    "error": PhotoPickerBridgeError.readFailed,
+                ])
+            }
+
+            // A transfer that had started and then broke. Reported only when the page can still receive it.
+            func reportTransferFailure() {
+                self.dispatchIOSBridgeJsonToWeb([
+                    "action": "photoPicker",
+                    "ok": false,
+                    "requestId": requestId,
+                    "error": PhotoPickerBridgeError.transferFailed,
                 ])
             }
 
@@ -2614,7 +2644,7 @@ final class CashTreesWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegat
                 }
 
                 let provider = results[index].itemProvider
-                guard let typeIdentifier = provider.registeredTypeIdentifiers.first else {
+                guard let typeIdentifier = PhotoPickerMediaSelection.typeIdentifier(among: provider.registeredTypeIdentifiers) else {
                     sendResult(at: index + 1)
                     return
                 }
@@ -2651,7 +2681,7 @@ final class CashTreesWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegat
                                 "action": "photoPickerEnd",
                                 "ok": true,
                                 "requestId": requestId,
-                            ]) {
+                            ], onUndelivered: { reportTransferFailure() }) {
                                 sendResult(at: fileIndex + 1)
                             }
                             return
@@ -2663,11 +2693,11 @@ final class CashTreesWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegat
                             "requestId": requestId,
                             "index": chunkIndex,
                             "data": encodedChunk,
-                        ]) {
+                        ], onUndelivered: { reportTransferFailure() }) {
                             sendChunk(at: offset + length, chunkIndex: chunkIndex + 1)
                         }
                     }
-                    self.dispatchIOSBridgeJsonToWeb(startPayload) {
+                    self.dispatchIOSBridgeJsonToWeb(startPayload, onUndelivered: { reportTransferFailure() }) {
                         sendChunk(at: 0, chunkIndex: 0)
                     }
                 }
@@ -3015,6 +3045,7 @@ final class CashTreesWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegat
 
     private func dispatchIOSBridgeJsonToWeb(_ dict: [String: Any],
                                             voiceDocument: VoiceV4Document? = nil,
+                                            onUndelivered: (() -> Void)? = nil,
                                             completion: (() -> Void)? = nil) {
         // Early PushKit before WebView / before PWA listener: queue push tokens.
         if let action = dict["action"] as? String, action == "pushDeviceToken" {
@@ -3045,11 +3076,11 @@ final class CashTreesWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegat
                 return
             }
         }
-        guard let webView = webView else { return }
+        guard let webView = webView else { onUndelivered?(); return }
         guard JSONSerialization.isValidJSONObject(dict),
               let data = try? JSONSerialization.data(withJSONObject: dict, options: []),
               let payload = String(data: data, encoding: .utf8)
-        else { return }
+        else { onUndelivered?(); return }
         let js = Self.bridgeReplyScript(payload, voiceDocumentId: voiceDocument?.id)
         DispatchQueue.main.async { [weak self] in
             if let voiceDocument {
@@ -3057,9 +3088,15 @@ final class CashTreesWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegat
                       self.boundVoiceV4DocumentId == voiceDocument.id,
                       self.currentDocumentPasscodeProxy() != nil else { return }
             }
-            webView.evaluateJavaScript(js) { result, error in
+            webView.evaluateJavaScript(js) { [weak self] result, error in
                 if let voiceDocument {
                     guard self?.voiceV4Page == voiceDocument.generation, error == nil, result as? Bool == true else { return }
+                } else if let onUndelivered, error != nil {
+                    // The script call failed, so the page did not take this payload. Report it only while that page is live.
+                    if PhotoPickerBridgeDelivery.reportsTransferFailure(callbackFailed: true, pageIsLive: self?.webView === webView) {
+                        onUndelivered()
+                    }
+                    return
                 }
                 completion?()
             }
