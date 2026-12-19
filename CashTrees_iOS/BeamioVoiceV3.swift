@@ -315,47 +315,48 @@ enum BeamioVoiceV3 {
 	/// and cached for a cold start that answers without the page. Public data.
 	enum RelayNodes {
 		private static let lock = NSLock()
-		private static var cache: [Relay]?
+		/// The table is read at most this often. Per-frame reads would decrypt the roster each time .
+		static let cacheMaxAge: TimeInterval = 30
+		private static var cache: (at: Date, eoa: String, nodes: [BeamioChatPgpKeychain.SiNode])?
+		private static let legacyFileName = "beamio-voice-relays.json"
 
-		private static var fileURL: URL? {
-			FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
-				.appendingPathComponent("beamio-voice-relays.json")
-		}
-
-		static func save(fromBridge nodes: [[String: Any]]) {
-			var out: [Relay] = []
-			for n in nodes {
-				guard let ip = BeamioSiCipherPost.normalizeIp(n["ip"] as? String ?? ""),
-				      let domain = (n["domain"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(), !domain.isEmpty,
-				      let armor = n["armor"] as? String, armor.contains("BEGIN PGP PUBLIC KEY")
-				else { continue }
-				out.append(Relay(domain: domain, ip: ip, armor: armor))
-			}
-			guard !out.isEmpty else { return }
-			lock.lock()
-			cache = out
-			lock.unlock()
-			let rows = out.map { ["ip": $0.ip, "domain": $0.domain, "armor": $0.armor] }
-			if let url = fileURL, let data = try? JSONSerialization.data(withJSONObject: rows) {
-				try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-				try? data.write(to: url, options: .atomic)
-			}
-			NSLog("[BeamioVoiceV3] relay nodes cached n=%d", out.count)
-		}
-
-		static func all() -> [Relay] {
+		/// The chain-verified node table (`BeamioChatPgpKeychain.loadSiNodes`), cached for up to 30 s and per account. It is
+		/// the only source of relays and entries. An empty table is not cached.
+		static func siNodes(now: Date = Date()) -> [BeamioChatPgpKeychain.SiNode] {
+			let eoa = BeamioNativeAccountPointer.get().lowercased()
 			lock.lock()
 			defer { lock.unlock() }
-			if let cache { return cache }
-			guard let url = fileURL, let data = try? Data(contentsOf: url),
-			      let rows = try? JSONSerialization.jsonObject(with: data) as? [[String: String]]
-			else { return [] }
-			let loaded = rows.compactMap { r -> Relay? in
-				guard let ip = r["ip"], let d = r["domain"], let a = r["armor"] else { return nil }
-				return Relay(domain: d, ip: ip, armor: a)
+			if let cache, cache.eoa == eoa, now.timeIntervalSince(cache.at) < cacheMaxAge { return cache.nodes }
+			let nodes = BeamioChatPgpKeychain.loadSiNodes()
+			if nodes.isEmpty {
+				cache = nil
+			} else {
+				cache = (at: now, eoa: eoa, nodes: nodes)
 			}
-			cache = loaded
-			return loaded
+			return nodes
+		}
+
+		/// Drops the cached table, so the next read goes to the SDK table.
+		static func invalidate() {
+			lock.lock()
+			cache = nil
+			lock.unlock()
+		}
+
+		/// `setNativeVoiceRelayNodes` and `setNativeSiNodeRoster`: the web list selects nothing and is not stored. The only
+		/// effect is a refresh of the chain-verified table. `refresh` is the seam for tests; the default asks the SDK guardian.
+		static func noteBridgeRoster(_ rows: [[String: Any]], refresh: () -> Void = { BeamioGuardianRoster.kick() }) {
+			refresh()
+		}
+
+		/// Relays from the table: a node with a valid domain, an IP and a PGP public key.
+		static func all() -> [Relay] {
+			siNodes().compactMap { node -> Relay? in
+				guard let ip = BeamioSiCipherPost.normalizeIp(node.ip), !node.domain.isEmpty,
+				      node.armoredPublicKey.contains("BEGIN PGP PUBLIC KEY")
+				else { return nil }
+				return Relay(domain: node.domain.uppercased(), ip: ip, armor: node.armoredPublicKey)
+			}
 		}
 
 		static func node(domain: String) -> Relay? {
@@ -363,14 +364,42 @@ enum BeamioVoiceV3 {
 			return all().first { $0.domain == want }
 		}
 
-		/// A random relay that is none of `excludeIps` and serves none of `excludeArmors`.
+		/// A relay that is none of `excludeIps` and serves none of `excludeArmors`. A warm entry first; with none warm, a
+		/// live probe (`getRandomNode`). Never a random pick from the whole table. Not for media-frame threads: see `hotEntry`.
 		static func pick(excludeIps: Set<String>, excludeArmors: [String]) -> Relay? {
 			let norm = { (s: String) in s.replacingOccurrences(of: "\r", with: "").trimmingCharacters(in: .whitespacesAndNewlines) }
 			let avoid = Set(excludeArmors.map(norm).filter { !$0.isEmpty })
-			let pool = all().filter { !excludeIps.contains($0.ip) && !avoid.contains(norm($0.armor)) }
-			// Prefer a relay the SDK pool saw alive lately (answers at once); still random.
-			let warm = BeamioVoiceV3.warmRelayIps()
-			return pool.filter { warm.contains($0.ip) }.randomElement() ?? pool.randomElement()
+			let blocked = Set(excludeIps.compactMap { BeamioSiCipherPost.normalizeIp($0) })
+			let pool = siNodes().filter { node in
+				guard let ip = BeamioSiCipherPost.normalizeIp(node.ip) else { return false }
+				return !blocked.contains(ip) && !avoid.contains(norm(node.armoredPublicKey))
+					&& node.armoredPublicKey.contains("BEGIN PGP PUBLIC KEY")
+			}
+			guard let picked = BeamioSiCipherPost.getRandomNode(nodes: pool, excludeIps: blocked) else { return nil }
+			return Relay(domain: picked.domain.uppercased(), ip: picked.ip, armor: picked.armoredPublicKey)
+		}
+
+		/// Media-frame threads: a warm entry from the SDK pool, never a probe. An empty warm set asks the SDK to warm up in
+		/// the background and returns nil, so the frame has no entry, as before.
+		static func hotEntry(nodes: [BeamioChatPgpKeychain.SiNode], excludeIps: Set<String>) -> BeamioChatPgpKeychain.SiNode? {
+			let warm = BeamioEntryPool.shared.warmIps()
+			let blocked = Set(excludeIps.compactMap { BeamioSiCipherPost.normalizeIp($0) })
+			let pool = nodes.compactMap { node -> BeamioChatPgpKeychain.SiNode? in
+				guard let ip = BeamioSiCipherPost.normalizeIp(node.ip), warm.contains(ip), !blocked.contains(ip) else { return nil }
+				return BeamioChatPgpKeychain.SiNode(ip: ip, domain: node.domain, region: node.region,
+				                                    armoredPublicKey: node.armoredPublicKey)
+			}
+			guard let picked = pool.randomElement() else {
+				BeamioEntryPool.shared.warmNow()
+				return nil
+			}
+			return picked
+		}
+
+		/// Deletes the cache file the web list used to write. Called on launch; a missing file is not an error.
+		static func removeLegacyFile() {
+			guard let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return }
+			try? FileManager.default.removeItem(at: dir.appendingPathComponent(legacyFileName))
 		}
 	}
 

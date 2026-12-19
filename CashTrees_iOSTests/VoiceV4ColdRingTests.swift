@@ -32,6 +32,25 @@ struct VoiceV4ColdRingTests {
 
     private static func nowMs() -> Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
 
+    /// The app's node watcher writes the live roster into the table the fixture uses. A write that lands while a case
+    /// waits replaces the fixture and fails the case. The first case of the process therefore kicks the watcher and waits
+    /// (bounded, failing explicitly on timeout) until the live table has landed; cases after it see no new write.
+    private static var liveTableSettled = false
+
+    private static func waitForLiveTableOnce() async {
+        guard !liveTableSettled else { return }
+        if BeamioChatPgpKeychain.loadSiNodes().isEmpty {
+            BeamioGuardianRoster.kick()
+            let until = Date().addingTimeInterval(60)
+            while BeamioChatPgpKeychain.loadSiNodes().isEmpty, Date() < until {
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+        }
+        let landed = !BeamioChatPgpKeychain.loadSiNodes().isEmpty
+        #expect(landed, "the live node table did not land within 60 s; the case cannot start without it")
+        liveTableSettled = landed
+    }
+
     /// The account pointer is shared by every suite in the process. Set it for one case and restore it after.
     /// The whole case runs inside `VoiceHostPointerGate`, so it never overlaps a case of another gated suite.
     private func withPointer<T>(_ eoa: String, _ body: () async throws -> T) async rethrows -> T {
@@ -39,6 +58,7 @@ struct VoiceV4ColdRingTests {
             let saved = BeamioNativeAccountPointer.get()
             let host = VoiceV4HostCall.shared
             BeamioNativeAccountPointer.set(eoa)
+            await Self.waitForLiveTableOnce()
             let seeded = VoiceV4FixtureGuardian.install()
             #expect(seeded > 0, "VoiceV4FixtureGuardian.install produced 0 SiNodes")
             // install() enters G2 as fixture callee (0x1563…) via acceptRun; get() prefers runAccount
@@ -148,6 +168,8 @@ struct VoiceV4ColdRingTests {
     /// The same envelope and signature checks as `VoiceV4HostCall.observe`, then `retainIncoming`, run synchronously on
     /// the main actor.
     private static func deliverNow(_ offer: [String: Any], key: [UInt8]) {
+        // The live roster may have overwritten the fixture table since install; re-seat it before the relay check.
+        #expect(VoiceV4FixtureGuardian.reseatFixtureRoster(), "could not re-seat the fixture roster before delivery")
         let line = envelopeLine(offer, key: key)
         let verified = VoiceV4HostCall.verifiedEnvelopeOffer(line: line, from: address(of: key))
         #expect(verified != nil, "verifiedEnvelopeOffer rejected a freshly signed mailbox line")
@@ -245,7 +267,7 @@ struct VoiceV4ColdRingTests {
         }
     }
 
-    @Test func peerChatEndEndsOnlyTheMatchingUnansweredRing() async {
+    @Test func peerChatEndEndsOnlyTheMatchingCallBeforeConnect() async {
         await withPointer(Self.callee) {
             Self.clearPersistedVoiceState()
             // The case before ends its CallKit call a few milliseconds after its host reset. Wait for CallKit to settle
@@ -296,13 +318,14 @@ struct VoiceV4ColdRingTests {
             #expect(host.owns(callId: c3, sessionId: sid))
             await Self.endRing(c3, sessionId: sid)
 
-            // Already answered: the cancel does not touch a live call.
+            // Answered but not yet connected (no media authenticated): the caller's cancel ends the call (protocol section 5A).
             let c4 = Self.randomId()
             #expect(await ring(c4, answered: true))
             BeamioNativeVoiceSignaling.handleVerifiedChatLine(
                 line: Self.chatLine(type: "voice_call_timeout_v1", callId: c4, sessionId: sid, from: caller),
                 from: caller)
-            #expect(!BeamioNativeVoiceSignaling.wasStrictEnded(callId: c4, sessionId: sid))
+            #expect(BeamioNativeVoiceSignaling.wasStrictEnded(callId: c4, sessionId: sid))
+            #expect(!host.owns(callId: c4, sessionId: sid))
             await Self.endRing(c4, sessionId: sid)
 
             // Matching callId, sessionId and caller, unanswered: the ringing call ends.
@@ -346,6 +369,26 @@ struct VoiceV4ColdRingTests {
             #expect(!VoiceV4HostCall.shared.owns(callId: cancelled, sessionId: sid))
 
             // Control: an offer with no earlier cancel rings (admit is off-main; wait for ownership).
+            BeamioNativeAccountPointer.acceptRun(Self.callee)
+            Self.deliverNow(Self.signedOffer(callId: control, sessionId: sid, key: key,
+                                             to: Self.callee, createdAt: Self.nowMs()), key: key)
+            #expect(await Self.waitForRing(callId: control, sessionId: sid, seconds: 8))
+            await Self.endRing(control, sessionId: sid)
+        }
+    }
+
+    /// The live roster can overwrite the fixture node table while a case waits (the CallKit idle wait takes seconds). This
+    /// case writes a roster without the fixture relays just before its offer, so the relay check fails unless the offer
+    /// delivery re-seats the fixture roster first.
+    @Test func ringSurvivesAChainRosterOverwriteBeforeTheOffer() async {
+        await withPointer(Self.callee) {
+            Self.clearPersistedVoiceState()
+            #expect(await Self.waitForCallKitIdle(seconds: 10),
+                    "CallKit still reports a live or in-flight call from an earlier case")
+            let key = Self.freshKey()
+            let sid = Self.randomId()
+            let control = Self.randomId()
+            #expect(VoiceV4FixtureGuardian.storeForeignRoster(), "could not write a roster without the fixture relays")
             BeamioNativeAccountPointer.acceptRun(Self.callee)
             Self.deliverNow(Self.signedOffer(callId: control, sessionId: sid, key: key,
                                              to: Self.callee, createdAt: Self.nowMs()), key: key)

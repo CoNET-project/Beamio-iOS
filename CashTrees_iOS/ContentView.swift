@@ -2125,15 +2125,15 @@ final class CashTreesWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegat
                 NSLog("[CashTreesIOS] setNativeChatPgpSecrets ok=%@", ok ? "true" : "false")
             }
         case "setNativeVoiceRelayNodes":
-            // Voice v3: route keys of all nodes (public), cached for picking relays.
+            // Voice v3: the web list selects nothing and is not stored. It only refreshes the chain-verified table.
             let nodes = body["nodes"] as? [[String: Any]] ?? []
             DispatchQueue.global(qos: .utility).async {
-                BeamioVoiceV3.RelayNodes.save(fromBridge: nodes)
+                BeamioVoiceV3.RelayNodes.noteBridgeRoster(nodes)
             }
         case "setNativeSiNodeRoster":
-            DispatchQueue.main.async {
-                let ok = BeamioChatPgpKeychain.upsertRoster(fromWeb: body)
-                NSLog("[CashTreesIOS] setNativeSiNodeRoster ok=%@", ok ? "true" : "false")
+            // The web roster never writes the selection table: it only refreshes the chain-verified table.
+            DispatchQueue.global(qos: .utility).async {
+                BeamioGuardianRoster.kick()
             }
         case "postPgpCiphertext":
             let requestId = (body["requestId"] as? String) ?? ""
@@ -2251,6 +2251,12 @@ final class CashTreesWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegat
                 // A well-formed request with no matching unanswered call is an idempotent no-op answered ok.
                 let cidOK = cid.range(of: "^[A-Za-z0-9_-]{8,128}$", options: .regularExpression) != nil
                 let valid = cidOK && !sid.isEmpty
+                if valid, (command["type"] as? String) == "endSystemCall",
+                   VoiceV4HostCall.shared.cancelOutgoingBeforeSetup(callId: cid, sessionId: sid) {
+                    // Our own outgoing call that has not connected: the local end stops the ring-back and the system call. Nothing is sent.
+                    dispatchIOSBridgeJsonToWeb(["action": "chatModuleEvent", "event": ["type": "ack", "reqId": command["reqId"] ?? NSNull(), "ok": true]])
+                    break
+                }
                 if valid { _ = BeamioVoipIncomingBootstrap.shared.callKit.dismissIncomingSystemCall(callId: cid, sessionId: sid, includeAnswered: (command["type"] as? String) == "endSystemCall") }
                 var ack: [String: Any] = ["type": "ack", "reqId": command["reqId"] ?? NSNull(), "ok": valid]
                 if !valid { ack["error"] = "bad_request" }

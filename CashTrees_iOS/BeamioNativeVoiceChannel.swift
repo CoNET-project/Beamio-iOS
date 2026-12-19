@@ -1875,8 +1875,8 @@ final class BeamioNativeVoiceChannel: NSObject {
 	}
 
 	/// The entry pool for this call's frames. Resolved once per call (and again
-	/// when relays change): the entry pick probes over the network, so it may
-	/// not sit on the per-frame path.
+	/// when relays change). It runs on the media post queue, so it takes warm
+	/// entries only and never probes.
 	private func resolveUplinkRouteIfNeeded(peer: String, callId: String) {
 		guard !uplinkRouteResolving else { return }
 		uplinkRouteResolving = true
@@ -1886,10 +1886,10 @@ final class BeamioNativeVoiceChannel: NSObject {
 			if let live = v3Live, let self {
 				// Frames go to the peer's relays (sealed per chunk); here only the
 				// entry pool, never a mailbox or one of the call's relays.
-				let nodes = BeamioChatPgpKeychain.loadSiNodes()
+				let nodes = BeamioVoiceV3.RelayNodes.siNodes()
 				let exclude = self.v3UplinkExcludes(live)
-				// Warm entry from the SDK pool: the first frame goes out without a probe.
-				if let first = BeamioSiCipherPost.getRandomNode(nodes: nodes, excludeIps: exclude)?.ip {
+				// Media thread: a warm entry from the SDK pool only, never a probe. An empty warm pool starts a warm-up.
+				if let first = BeamioVoiceV3.RelayNodes.hotEntry(nodes: nodes, excludeIps: exclude)?.ip {
 					resolved = UplinkRoute(
 						routePublicKeyArmor: live.v3?.peerVoice.relay?.armor ?? "",
 						nodes: nodes,
@@ -1949,7 +1949,7 @@ final class BeamioNativeVoiceChannel: NSObject {
 			      attempts < BeamioEntryRotation.poolTarget * 2
 			{
 				attempts += 1
-				guard let node = BeamioSiCipherPost.getRandomNode(
+				guard let node = BeamioVoiceV3.RelayNodes.hotEntry(
 					nodes: route.nodes,
 					excludeIps: route.exclude.union(route.entries.known())
 				) else { break }

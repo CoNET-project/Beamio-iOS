@@ -26,7 +26,6 @@ enum VoiceV4FixtureGuardian {
     private static let exclusive = NSRecursiveLock()
     private static var previousPgpStore: BeamioChatPgpKeyStoring?
     private static var previousWalletStore: BeamioChatWalletKeyStoring?
-    private static var previousRelayNodes: [BeamioVoiceV3.Relay]?
     private static var previousChainRoster: [BeamioChatPgpKeychain.SiNode]?
     private static var leaveG2: (() -> Void)?
     private static var installed = false
@@ -118,16 +117,12 @@ enum VoiceV4FixtureGuardian {
         if installed { restoreUnlocked() }
         let nodes = loadNodes()
         if nodes.isEmpty { return 0 }
-        previousRelayNodes = BeamioVoiceV3.RelayNodes.all()
         previousChainRoster = BeamioChatPgpKeychain.loadSiNodes()
         guard BeamioChatPgpKeychain.storeChainRoster(nodes: nodes, mailboxIp: nil) else {
-            previousRelayNodes = nil
             previousChainRoster = nil
             return 0
         }
-        BeamioVoiceV3.RelayNodes.save(fromBridge: nodes.map { node in
-            ["ip": node.ip, "domain": node.domain, "armor": node.armoredPublicKey]
-        })
+        BeamioVoiceV3.RelayNodes.invalidate()
         previousPgpStore = BeamioChatPgpKeychain.keyStore
         previousWalletStore = BeamioNativeWallet.keyStore
 
@@ -142,6 +137,36 @@ enum VoiceV4FixtureGuardian {
         leaveG2 = WalletG2Gate.enter(account: calleeEoa)
         installed = true
         return nodes.count
+    }
+
+    /// Writes the fixture roster back into the chain node table. The live roster can overwrite the table while a case waits
+    /// (the CallKit idle wait is several seconds), so a case re-seats it right before it delivers an offer. Only the node
+    /// table is written: the key stores, G2 and the saved previous* values are not touched.
+    @discardableResult
+    static func reseatFixtureRoster() -> Bool {
+        let nodes = loadNodes()
+        if nodes.isEmpty { return false }
+        return BeamioChatPgpKeychain.storeChainRoster(nodes: nodes, mailboxIp: nil)
+    }
+
+    /// Writes a roster that holds no fixture relay, as a live roster arriving would. Its one node carries a non-guardian
+    /// OpenPGP key (the offer fixture's `cv.tempPgpArmor`, the same key the pre-connect reject cases use for a failed
+    /// relay check), so every fixture relay key is absent from the table.
+    @discardableResult
+    static func storeForeignRoster() -> Bool {
+        guard let armor = foreignRelayArmor() else { return false }
+        let node = BeamioChatPgpKeychain.SiNode(ip: "203.0.113.9", domain: "foreign.invalid", region: "",
+                                               armoredPublicKey: armor)
+        return BeamioChatPgpKeychain.storeChainRoster(nodes: [node], mailboxIp: nil)
+    }
+
+    private static func foreignRelayArmor() -> String? {
+        guard let url = Bundle(for: BundleToken.self).url(forResource: "offer-accept", withExtension: "json"),
+              let root = try? JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any],
+              let offer = root["offer"] as? [String: Any],
+              let cv = offer["cv"] as? [String: Any],
+              let armor = cv["tempPgpArmor"] as? String, !armor.isEmpty else { return nil }
+        return armor
     }
 
     static func restore() {
@@ -165,19 +190,14 @@ enum VoiceV4FixtureGuardian {
         guard installed else { return }
         leaveG2?()
         leaveG2 = nil
-        if let previousRelayNodes, !previousRelayNodes.isEmpty {
-            BeamioVoiceV3.RelayNodes.save(fromBridge: previousRelayNodes.map { node in
-                ["ip": node.ip, "domain": node.domain, "armor": node.armor]
-            })
-        }
         if let previousChainRoster, !previousChainRoster.isEmpty {
             _ = BeamioChatPgpKeychain.storeChainRoster(nodes: previousChainRoster, mailboxIp: nil)
         }
+        BeamioVoiceV3.RelayNodes.invalidate()
         if let previousPgpStore { BeamioChatPgpKeychain.keyStore = previousPgpStore }
         if let previousWalletStore { BeamioNativeWallet.keyStore = previousWalletStore }
         previousPgpStore = nil
         previousWalletStore = nil
-        previousRelayNodes = nil
         previousChainRoster = nil
         installed = false
     }

@@ -38,14 +38,40 @@ private final class VoiceV4MediaHandleExclusionSnapshot {
     }
 }
 
-private final class VoiceV4PeerMailboxRouteCache {
+/// One call's peer mailbox lookup, fetched at most once per call. Control paths call `resolve()` (network, workers only);
+/// media paths read `cachedPeer()` and never touch the network.
+final class VoiceV4PeerMailboxRouteCache {
+    typealias Fetch = (String) -> BeamioAddressPgp.Keys?
     private let lock = NSLock()
-    private var stored: Set<String>?
+    private let peerEoa: String
+    private let fetch: Fetch
+    private var peer: BeamioAddressPgp.Keys?
 
-    func keys(peerEoa: String, nodes: [BeamioChatPgpKeychain.SiNode]) -> Set<String> {
+    init(peerEoa: String, fetch: @escaping Fetch = { BeamioAddressPgp.searchKey(address: $0) }) {
+        self.peerEoa = peerEoa
+        self.fetch = fetch
+    }
+
+    /// Network allowed: call from control paths on a worker queue only.
+    @discardableResult
+    func resolve() -> BeamioAddressPgp.Keys? {
+        lock.lock(); let known = peer; lock.unlock()
+        if let known { return known }
+        let fetched = fetch(peerEoa)
+        if let fetched {
+            lock.lock(); peer = fetched; lock.unlock()
+        }
+        return fetched
+    }
+
+    /// No network: the peer that an earlier `resolve()` on this call stored, else nil.
+    func cachedPeer() -> BeamioAddressPgp.Keys? {
         lock.lock(); defer { lock.unlock() }
-        if let stored { return stored }
-        guard let peer = BeamioAddressPgp.searchKey(address: peerEoa) else { return [] }
+        return peer
+    }
+
+    /// The route key ID, the domain and the IP that identify the peer's mailbox among `nodes`.
+    static func mailboxKeys(peer: BeamioAddressPgp.Keys, nodes: [BeamioChatPgpKeychain.SiNode]) -> Set<String> {
         let key = peer.routePgpKeyID.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         guard !key.isEmpty else { return [] }
 
@@ -63,7 +89,6 @@ private final class VoiceV4PeerMailboxRouteCache {
             }
             resolved.insert(ip.uppercased())
         }
-        stored = resolved
         return resolved
     }
 }
@@ -132,6 +157,9 @@ final class VoiceV4RelayTransport {
         let listen: (Relay, [String: Any], @escaping ([String: Any]) -> Void,
                      @escaping () -> Void, @escaping (Cancel?) -> Void) -> Void
         let post: (Relay, Data, @escaping (Bool) -> Void) -> Void
+        /// Every eligible relay of the verified table, for lookups of a peer's relay or of an own listen pick. Read-only:
+        /// it never probes. Nil means the lookup uses `routes` (test doubles).
+        var verifiedTable: ((@escaping ([Relay]) -> Void) -> Void)? = nil
         /// Fresh candidates for media entry selection; control POSTs keep using `post`.
         var mediaEntries: () -> [Relay] = { [] }
         /// Encrypts the frame once for its destination relay. The returned armor is reused across entry retries.
@@ -513,7 +541,8 @@ final class VoiceV4RelayTransport {
             // A reopen keeps the handle stored at the first listen; routes is not queried again.
             connectListen(channel, token: token, relay: handle, material: material)
         } else {
-            io.routes { [weak self] relays in
+            let source = listenPick[channel] != nil ? (io.verifiedTable ?? io.routes) : io.routes
+            source { [weak self] relays in
                 DispatchQueue.main.async {
                     guard let self, self.listeners[channel]?.token == token,
                           let relay = self.listenRelay(relays, channel: channel),
@@ -674,7 +703,8 @@ final class VoiceV4RelayTransport {
             sendReady(channel, relay: handle, domain: domain, attempt: attempt)
             return
         }
-        io.routes { [weak self] relays in
+        let source = io.verifiedTable ?? io.routes
+        source { [weak self] relays in
             DispatchQueue.main.async {
                 guard let self, self.running, self.probing.contains(channel) else { return }
                 let found = VoiceV4RelayRule.resolve(domain, table: relays, sdk: self.sdk)
@@ -776,11 +806,13 @@ final class VoiceV4RelayTransport {
     private static func now() -> Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
 
     static func liveIO(localEoa: String, peerEoa: String) -> IO {
-        let peerRouteCache = VoiceV4PeerMailboxRouteCache()
-        var io = httpIO {
-            let nodes = BeamioChatPgpKeychain.loadSiNodes()
+        let peerMailbox = VoiceV4PeerMailboxRouteCache(peerEoa: peerEoa)
+        // Resolved once at call setup, off the media path; control paths resolve again before they read it.
+        DispatchQueue.global(qos: .utility).async { peerMailbox.resolve() }
+        var io = httpIO(prepare: { peerMailbox.resolve() }, routingTable: {
+            let nodes = BeamioVoiceV3.RelayNodes.siNodes()
             guard let ownIp = BeamioSiCipherPost.normalizeIp(BeamioChatPgpKeychain.loadMailboxIp()),
-                  let peer = BeamioAddressPgp.searchKey(address: peerEoa),
+                  let peer = peerMailbox.cachedPeer(),
                   let peerIp = BeamioAddressPgp.mailboxIp(forRoutePgpKeyID: peer.routePgpKeyID, nodes: nodes),
                   BeamioNativeAccountPointer.get().lowercased() == localEoa else { return nil }
             let blocked: Set<String> = [ownIp, peerIp]
@@ -791,14 +823,30 @@ final class VoiceV4RelayTransport {
             }
             let eligible = entries.map { Relay(domain: $0.domain, ip: $0.ip, armor: $0.armoredPublicKey) }.shuffled()
             return (eligible, entries)
-        }
+        }, mailboxExclusion: {
+            // Both mailboxes of this call, excluded as entries by IP, by route key ID and by key text.
+            let nodes = BeamioVoiceV3.RelayNodes.siNodes()
+            var excluded = EntryExclusion()
+            let ownIp = BeamioSiCipherPost.normalizeIp(BeamioChatPgpKeychain.loadMailboxIp())
+            let peerIp = peerMailbox.cachedPeer()
+                .flatMap { BeamioAddressPgp.mailboxIp(forRoutePgpKeyID: $0.routePgpKeyID, nodes: nodes) }
+            for ip in [ownIp, peerIp].compactMap({ $0 }) {
+                excluded.ips.insert(ip)
+                for node in nodes where BeamioSiCipherPost.normalizeIp(node.ip) == ip {
+                    excluded.domains.insert(node.domain.uppercased())
+                    excluded.armors.insert(node.armoredPublicKey.replacingOccurrences(of: "\r", with: "")
+                        .trimmingCharacters(in: .whitespacesAndNewlines))
+                }
+            }
+            return excluded
+        })
         io.sendPeerEnd = { callId, sessionId, createdAtMs, expiresAtMs in
             BeamioNativeVoiceSignaling.sendHandleLostEnd(callId: callId, sessionId: sessionId,
                                                          localEoa: localEoa, peerEoa: peerEoa,
                                                          createdAtMs: createdAtMs, expiresAtMs: expiresAtMs)
         }
         io.mediaExcludedKeys = {
-            let nodes = BeamioChatPgpKeychain.loadSiNodes()
+            let nodes = BeamioVoiceV3.RelayNodes.siNodes()
             var excluded = Set<String>()
             if let ownIp = BeamioSiCipherPost.normalizeIp(BeamioChatPgpKeychain.loadMailboxIp()) {
                 excluded.insert(ownIp.uppercased())
@@ -806,7 +854,9 @@ final class VoiceV4RelayTransport {
                     excluded.insert(own.domain.uppercased())
                 }
             }
-            excluded.formUnion(peerRouteCache.keys(peerEoa: peerEoa, nodes: nodes))
+            if let peer = peerMailbox.cachedPeer() {
+                excluded.formUnion(VoiceV4PeerMailboxRouteCache.mailboxKeys(peer: peer, nodes: nodes))
+            }
             return excluded
         }
         return io
@@ -814,20 +864,110 @@ final class VoiceV4RelayTransport {
 
     /// The route table is the only input that differs between the live
     /// directory and an isolated SI test. Both use the same PGP/HTTP/SSE path.
-    static func httpIO(routingTable: @escaping () -> (relays: [Relay], entries: [BeamioChatPgpKeychain.SiNode])?) -> IO {
+    /// Entry exclusions beyond the target relay: both mailboxes, by IP, by route key ID (domain, upper-cased) and by key text.
+    struct EntryExclusion: Equatable {
+        var ips: Set<String> = []
+        var domains: Set<String> = []
+        var armors: Set<String> = []
+    }
+
+    /// Media candidates are the relays whose entry is in the warm pool (checked in the background, never probed here).
+    static func warmRelays(_ relays: [Relay], warm: Set<String>) -> [Relay] {
+        let warmIps = Set(warm.compactMap { BeamioSiCipherPost.normalizeIp($0) })
+        return relays.filter { relay in
+            guard let ip = BeamioSiCipherPost.normalizeIp(relay.ip) else { return false }
+            return warmIps.contains(ip)
+        }
+    }
+
+    /// The warm entry for a media post, matched by domain and IP. Nil when the entry is not warm.
+    static func warmEntry(matching relay: Relay, in entries: [BeamioChatPgpKeychain.SiNode],
+                          warm: Set<String>) -> BeamioChatPgpKeychain.SiNode? {
+        let warmIps = Set(warm.compactMap { BeamioSiCipherPost.normalizeIp($0) })
+        return entries.first { node in
+            guard node.domain.caseInsensitiveCompare(relay.domain) == .orderedSame, node.ip == relay.ip,
+                  let ip = BeamioSiCipherPost.normalizeIp(node.ip) else { return false }
+            return warmIps.contains(ip)
+        }
+    }
+
+    private static let warmKickLock = NSLock()
+    private static var lastWarmKick = Date.distantPast
+
+    /// Asks the warm pool to refresh when a media frame finds no warm entry. Throttled to one kick per two seconds.
+    static func kickWarmPool() {
+        warmKickLock.lock()
+        let due = Date().timeIntervalSince(lastWarmKick) >= 2
+        if due { lastWarmKick = Date() }
+        warmKickLock.unlock()
+        if due { BeamioEntryPool.shared.warmNow() }
+    }
+
+    /// The entry for `relay`: a node that is none of the target relay (IP, route key ID), none of the excluded
+    /// mailboxes (IP, route key ID, key text), and is reachable on the entry route. `choose` picks among the candidates
+    /// (warm pool first, then a live probe). It returns nil when nothing is reachable; there is no random fallback.
+    static func pickEntry(for relay: Relay, entries: [BeamioChatPgpKeychain.SiNode],
+                          excluded: EntryExclusion,
+                          choose: ([BeamioChatPgpKeychain.SiNode]) -> BeamioChatPgpKeychain.SiNode? = {
+                              BeamioSiCipherPost.getRandomNode(nodes: $0, excludeIps: [])
+                          }) -> BeamioChatPgpKeychain.SiNode? {
+        let norm = { (s: String) in s.replacingOccurrences(of: "\r", with: "").trimmingCharacters(in: .whitespacesAndNewlines) }
+        let blockedIps = Set(excluded.ips.compactMap { BeamioSiCipherPost.normalizeIp($0) })
+        let targetIp = BeamioSiCipherPost.normalizeIp(relay.ip)
+        let blockedDomains = Set(excluded.domains.map { $0.uppercased() } + [relay.domain.uppercased()])
+        let blockedArmors = Set(excluded.armors.map(norm))
+        let candidates = entries.filter { node in
+            guard let ip = BeamioSiCipherPost.normalizeIp(node.ip) else { return false }
+            return ip != targetIp && !blockedIps.contains(ip) &&
+                !blockedDomains.contains(node.domain.uppercased()) &&
+                !blockedArmors.contains(norm(node.armoredPublicKey)) &&
+                node.armoredPublicKey.contains("BEGIN PGP PUBLIC KEY") &&
+                BeamioConetOrigin.relayURL(routeID: node.domain) != nil &&
+                !BeamioSiCipherPost.isMarkedUnreachable(ip)
+        }
+        return choose(candidates)
+    }
+
+    /// `prepare` runs on the worker queue before a control path reads the tables (it may use the network).
+    /// Media paths never call `prepare`.
+    static func httpIO(prepare: @escaping () -> Void = {},
+                       routingTable: @escaping () -> (relays: [Relay], entries: [BeamioChatPgpKeychain.SiNode])?,
+                       mailboxExclusion: @escaping () -> EntryExclusion = { EntryExclusion() },
+                       probe: @escaping ([BeamioChatPgpKeychain.SiNode], Set<String>) -> BeamioChatPgpKeychain.SiNode? = {
+                           BeamioSiCipherPost.getRandomNode(nodes: $0, excludeIps: $1)
+                       }) -> IO {
         let workers = DispatchQueue(label: "com.beamio.voice.v4.relay", qos: .userInitiated,
                                     attributes: .concurrent)
         func entry(for relay: Relay) -> BeamioChatPgpKeychain.SiNode? {
             guard BeamioConetOrigin.relayURL(routeID: relay.domain) != nil else { return nil }
-            return routingTable()?.entries.filter {
-                $0.ip != relay.ip && BeamioConetOrigin.relayURL(routeID: $0.domain) != nil &&
-                    $0.domain.caseInsensitiveCompare(relay.domain) != .orderedSame &&
-                    !BeamioSiCipherPost.isMarkedUnreachable($0.ip)
-            }.randomElement()
+            prepare()
+            return pickEntry(for: relay, entries: routingTable()?.entries ?? [], excluded: mailboxExclusion())
+        }
+
+        /// The own-relay candidates: warm relays first. With fewer than two warm relays, the missing ones are probed here
+        /// (on a worker, never main). Nothing unprobed is added, so consumers pick only among verified relays.
+        func verifiedRelays() -> [Relay] {
+            prepare()
+            let table = routingTable()
+            let relays = (table?.relays ?? []).filter { BeamioConetOrigin.relayURL(routeID: $0.domain) != nil }
+            var picked = VoiceV4RelayTransport.warmRelays(relays, warm: BeamioEntryPool.shared.warmIps())
+            if picked.count >= 2 { return picked }
+            BeamioEntryPool.shared.warmNow()
+            let relayIps = Set(relays.compactMap { BeamioSiCipherPost.normalizeIp($0.ip) })
+            let pool = (table?.entries ?? []).filter { node in
+                BeamioSiCipherPost.normalizeIp(node.ip).map { relayIps.contains($0) } ?? false
+            }
+            var blockedIps = Set(picked.compactMap { BeamioSiCipherPost.normalizeIp($0.ip) })
+            while picked.count < 2, let node = probe(pool, blockedIps) {
+                guard let ip = BeamioSiCipherPost.normalizeIp(node.ip), !blockedIps.contains(ip) else { break }
+                blockedIps.insert(ip)
+                picked.append(Relay(domain: node.domain, ip: node.ip, armor: node.armoredPublicKey))
+            }
+            return picked
         }
 
         var io = IO(routes: { reply in
-            workers.async { reply(routingTable()?.relays.filter { BeamioConetOrigin.relayURL(routeID: $0.domain) != nil } ?? []) }
+            workers.async { reply(verifiedRelays()) }
         },
             listen: { relay, command, event, closed, opened in
                 workers.async {
@@ -890,7 +1030,19 @@ final class VoiceV4RelayTransport {
                     }
                 }
             })
-        io.mediaEntries = { routingTable()?.relays ?? [] }
+        // The whole eligible table, read only: no probe, no warm-up. Lookups of a peer's relay or of an own listen pick use it.
+        io.verifiedTable = { reply in
+            workers.async {
+                prepare()
+                reply((routingTable()?.relays ?? []).filter { BeamioConetOrigin.relayURL(routeID: $0.domain) != nil })
+            }
+        }
+        io.mediaEntries = {
+            let relays = VoiceV4RelayTransport.warmRelays(routingTable()?.relays ?? [],
+                                                          warm: BeamioEntryPool.shared.warmIps())
+            if relays.isEmpty { VoiceV4RelayTransport.kickWarmPool() }
+            return relays
+        }
         io.prepareMedia = { relay, literal, done in
             BeamioVoiceRoutePgp.shared.encryptBinary(literal, routeArmor: relay.armor) { result in
                 done(try? result.get())
@@ -898,10 +1050,10 @@ final class VoiceV4RelayTransport {
         }
         io.postMedia = { _, entryRelay, inner, timeout, done in
             let started = Date()
-            guard let entry = routingTable()?.entries.first(where: {
-                $0.domain.caseInsensitiveCompare(entryRelay.domain) == .orderedSame && $0.ip == entryRelay.ip &&
-                    !BeamioSiCipherPost.isMarkedUnreachable($0.ip)
-            }), BeamioConetOrigin.relayURL(routeID: entry.domain) != nil else {
+            guard let entry = VoiceV4RelayTransport.warmEntry(matching: entryRelay, in: routingTable()?.entries ?? [],
+                                                              warm: BeamioEntryPool.shared.warmIps()),
+                  !BeamioSiCipherPost.isMarkedUnreachable(entry.ip),
+                  BeamioConetOrigin.relayURL(routeID: entry.domain) != nil else {
                 done(.classify(httpStatus: 0, body: "", transportError: "entry unavailable", elapsedMs: 0))
                 return
             }
@@ -912,7 +1064,9 @@ final class VoiceV4RelayTransport {
                         return
                     }
                     workers.async {
-                        let response = BeamioSiCipherPost.relayPost(routeID: entry.domain, armor: armor, timeout: timeout)
+                        // Media frame: one address per frame, no second try on the same node.
+                        let response = BeamioSiCipherPost.relayPost(routeID: entry.domain, armor: armor, timeout: timeout,
+                                                                    singleAttempt: true)
                         done(.classify(httpStatus: response.status, body: response.body,
                             transportError: response.error, elapsedMs: Int(Date().timeIntervalSince(started) * 1000)))
                     }

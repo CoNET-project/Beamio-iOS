@@ -18,6 +18,8 @@ final class CashTreesAppDelegate: NSObject, UIApplicationDelegate, UNUserNotific
         // PushKit + CallKit must be ready before WebView — same as Android MessagingService
         // so a force-quit app still shows the system incoming-call UI and wakes Beamio.
         BeamioChainEndpointConfig.apply()
+        // The web-fed relay cache file of older builds is no longer read: delete it once per launch.
+        BeamioVoiceV3.RelayNodes.removeLegacyFile()
         BeamioVoipIncomingBootstrap.shared.start()
         // A dial that was still ringing when the app last died: cancel it now.
         BeamioNativeVoiceSignaling.recoverDialAfterRelaunch()

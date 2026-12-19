@@ -295,6 +295,8 @@ struct VoiceV4RelayAnnounceTests {
     /// Records what the transport hands to its IO seam. Every call arrives on the main queue.
     private final class LinkBox {
         var routes: [BeamioVoiceV3.Relay] = []
+        var verified: [BeamioVoiceV3.Relay] = []
+        var verifiedCalls = 0
         var mediaEntries: [BeamioVoiceV3.Relay] = []
         var routeCalls = 0
         var posts = 0
@@ -815,6 +817,131 @@ struct VoiceV4RelayAnnounceTests {
         #expect(link.routeCalls == base, "a reopen must use the kept handle; routes must not be queried again")
         #expect(link.listens.last { $0.sid == ids.ev }?.relay == "RELAY-A")
         transport.stop()
+    }
+
+    private final class Tally {
+        var n = 0
+    }
+
+    /// Callee with a verified table: `routes` lists only the own hot relays, `verified` lists every eligible relay.
+    private func linkWithTables(routes: [BeamioVoiceV3.Relay], verified: [BeamioVoiceV3.Relay])
+        -> (LinkBox, VoiceV4RelayTransport.IO) {
+        let link = LinkBox()
+        link.routes = routes
+        link.verified = verified
+        var io = linkIO(link)
+        io.verifiedTable = { reply in
+            link.verifiedCalls += 1
+            reply(link.verified)
+        }
+        return (link, io)
+    }
+
+    private func linkWithVerifiedTable(routes: [String], verified: [String]) -> (LinkBox, VoiceV4RelayTransport.IO) {
+        linkWithTables(routes: routes.map { relay($0) }, verified: verified.map { relay($0) })
+    }
+
+    /// The own relays of the accept (ev, eV) as the roster names them, and a peer relay that only the verified table has.
+    private func acceptRelays(_ accept: [String: Any]) throws
+        -> (ev: BeamioVoiceV3.Relay, eV: BeamioVoiceV3.Relay, peer: BeamioVoiceV3.Relay) {
+        let evArmor = try #require((accept["ev"] as? [String: Any])?["relayArmor"] as? String)
+        let eVArmor = try #require((accept["eV"] as? [String: Any])?["relayArmor"] as? String)
+        let evKey = try #require(VoiceV4RelayKeyIds.keyID(for: evArmor))
+        let eVKey = try #require(VoiceV4RelayKeyIds.keyID(for: eVArmor))
+        return (BeamioVoiceV3.Relay(domain: evKey, ip: "203.0.113.13", armor: evArmor),
+                BeamioVoiceV3.Relay(domain: eVKey, ip: "203.0.113.14", armor: eVArmor),
+                BeamioVoiceV3.Relay(domain: "47C7AB79A4DF51CA", ip: "203.0.113.15", armor: "peer-armor"))
+    }
+
+    // RED before the fix: the peer's relay (named by its ready) is looked up in routes only. A relay that is in the
+    // verified table but not in routes must be adopted: ready goes to it and no setup failure is raised.
+    @Test func peerRelayIsFoundInTheVerifiedTable() async throws {
+        try await VoiceV4FixtureGuardian.withInstalledAsync {
+            let (offer, accept) = try fixture()
+            let rtSession = try session(.callee)
+            let evSid = try #require((accept["ev"] as? [String: Any])?["sid"] as? String)
+            let eVSid = try #require((accept["eV"] as? [String: Any])?["sid"] as? String)
+            try await prepareSids([evSid, eVSid], role: "callee")
+            let own = try acceptRelays(accept)
+            let (link, io) = linkWithTables(routes: [own.ev, own.eV], verified: [own.ev, own.eV, own.peer])
+            let events = EventBox()
+            let transport = VoiceV4RelayTransport(session: rtSession, deadlineMs: deadlineMs(), io: io,
+                                                  listenPick: ["ev": own.ev.domain, "eV": own.eV.domain],
+                                                  sdk: FakeRelaySDK()) { events.append($0) }
+            transport.start()
+            #expect(await waitUntil(seconds: 10) { link.listens.count == 2 })
+            let evListen = link.listens.first { $0.sid == evSid }
+            evListen?.onMessage(["ok": true, "type": "voice_ready", "listen": 3, "v": 2, "sessionId": evSid])
+            link.listens.first { $0.sid == eVSid }?.onMessage(["ok": true, "type": "voice_ready", "listen": 3, "v": 2, "sessionId": eVSid])
+            let base = link.posts
+            let ready = try readyEvent("ev", offer: offer, accept: accept, voiceRelay: own.peer.domain,
+                                       videoRelay: own.peer.domain, nowMs: realNowMs())
+            evListen?.onMessage(ready)
+            #expect(await waitUntil(seconds: 10) { link.posts > base }, "the peer relay is in the verified table: ready must be sent")
+            #expect(!events.hasSetupFailed, "a relay found in the verified table must not fail the setup")
+            transport.stop()
+        }
+    }
+
+    // RED before the fix: an own listen pick absent from routes is looked up in routes only, so the listen never opens
+    // on it. With the pick in the verified table, the listen must open on that relay and not reopen.
+    @Test func listenPickIsFoundInTheVerifiedTable() async throws {
+        try await VoiceV4FixtureGuardian.withInstalledAsync {
+            let (rtSession, _) = try await calleeSessionAndIds()
+            let (_, accept) = try fixture()
+            let own = try acceptRelays(accept)
+            let (link, io) = linkWithTables(routes: [own.eV], verified: [own.ev, own.eV])
+            let transport = VoiceV4RelayTransport(session: rtSession, deadlineMs: deadlineMs(), io: io,
+                                                  listenPick: ["ev": own.ev.domain, "eV": own.eV.domain],
+                                                  sdk: FakeRelaySDK()) { _ in }
+            transport.start()
+            #expect(await waitUntil(seconds: 10) { link.listens.contains { $0.relay == own.ev.domain } },
+                    "the picked relay is in the verified table: the ev listen must open on it")
+            transport.stop()
+        }
+    }
+
+    // Control: a peer relay that is in neither routes nor the verified table is refreshed once, then fails the setup.
+    @Test func peerRelayAbsentEverywhereStillFails() async throws {
+        let (offer, accept) = try fixture()
+        let rtSession = try session(.callee)
+        let evSid = try #require((accept["ev"] as? [String: Any])?["sid"] as? String)
+        let eVSid = try #require((accept["eV"] as? [String: Any])?["sid"] as? String)
+        try await prepareSids([evSid, eVSid], role: "callee")
+        let (link, io) = linkWithVerifiedTable(routes: ["TESTRELAY4"], verified: ["TESTRELAY4"])
+        let events = EventBox()
+        let transport = VoiceV4RelayTransport(session: rtSession, deadlineMs: deadlineMs(), io: io,
+                                              sdk: FakeRelaySDK()) { events.append($0) }
+        transport.start()
+        #expect(await waitUntil(seconds: 10) { link.listens.count == 2 })
+        let evListen = link.listens.first { $0.sid == evSid }
+        evListen?.onMessage(["ok": true, "type": "voice_ready", "listen": 3, "v": 2, "sessionId": evSid])
+        let ready = try readyEvent("ev", offer: offer, accept: accept, voiceRelay: "TESTRELAY3",
+                                   videoRelay: "TESTRELAY3", nowMs: realNowMs())
+        evListen?.onMessage(ready)
+        #expect(await waitUntil(seconds: 15) { events.hasSetupFailed }, "a relay absent from every table fails the setup")
+        transport.stop()
+    }
+
+    // RED before the fix (no verified table offered): reading the verified table must return every eligible relay and
+    // must not probe. The probe is injected so that any probe is counted.
+    @Test func verifiedTableReadsEveryEligibleRelayWithoutProbing() async {
+        let prepared = Tally()
+        let probes = Tally()
+        let io = VoiceV4RelayTransport.httpIO(prepare: { prepared.n += 1 },
+            routingTable: { (relays: [BeamioVoiceV3.Relay(domain: "TESTRELAY3", ip: "10.0.0.3", armor: "a3"),
+                                      BeamioVoiceV3.Relay(domain: "TESTRELAY4", ip: "10.0.0.4", armor: "a4")],
+                             entries: []) },
+            probe: { _, _ in
+                probes.n += 1
+                return nil
+            })
+        let slot = Slot<[BeamioVoiceV3.Relay]>()
+        io.verifiedTable?({ slot.set($0) })
+        #expect(await waitUntil(seconds: 5) { slot.value != nil })
+        #expect(slot.value?.map(\.domain) == ["TESTRELAY3", "TESTRELAY4"])
+        #expect(probes.n == 0, "a verified-table read must not probe")
+        #expect(prepared.n == 1)
     }
 
     // Three entries in a row that never reach voice_ready on the same handle end the call as connection_lost.

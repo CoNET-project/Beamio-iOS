@@ -492,14 +492,14 @@ final class VoiceV4HostCall {
         return true
     }
 
-    /// A verified pre-answer cancel from the peer (`voice_end_v1` or `voice_call_timeout_v1`). It ends the ringing
-    /// system call only when callId, sessionId and the sender (the caller of that ring) all match and the call has not
-    /// been answered. A cancel with no matching ring yet is held in memory until its ring window closes, so an offer
-    /// that lands later does not ring.
+    /// A verified cancel from the peer (`voice_end_v1` or `voice_call_timeout_v1`). It ends the call when callId,
+    /// sessionId and the sender (the caller of that ring) all match and the call has not connected (media not yet
+    /// authenticated), whether or not the user has answered. A cancel with no matching ring yet is held in memory until
+    /// its ring window closes, so an offer that lands later does not ring.
     func peerCancelled(callId: String, sessionId: String, from: String) {
         let sender = from.lowercased()
         if let call, owns(callId: callId, sessionId: sessionId) {
-            guard call.role == .callee, !call.started, !call.authorized, call.peer == sender else { return }
+            guard call.role == .callee, !call.active, call.peer == sender else { return }
             finish(call, cause: nil)
             return
         }
@@ -1052,6 +1052,13 @@ final class VoiceV4HostCall {
         guard let call, owns(callId: callId, sessionId: sessionId), !call.active else { return false }
         finish(call, cause: .localHangup)
         return true
+    }
+
+    /// Web `endSystemCall` for this device's own outgoing call that has not connected: ends the ring-back and the system
+    /// call once. A callee's ring is not reached here, and a connected call is left alone (`cancelBeforeSetup` checks both).
+    func cancelOutgoingBeforeSetup(callId: String, sessionId: String) -> Bool {
+        guard let call, call.role == .caller else { return false }
+        return cancelBeforeSetup(callId: callId, sessionId: sessionId)
     }
 
     func forgetAbandonedOffer(sid: String) {
