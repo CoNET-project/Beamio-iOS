@@ -327,6 +327,18 @@ enum BeamioNativeVoiceSignaling {
 			}
 			return
 		}
+		// An encrypted refusal has no voice_ marker in the raw line. While this device has one unconnected outgoing ring, its
+		// outer signature is checked first. Only a line that verifies is opened, and it counts only as that ring's refusal.
+		// Every other outcome, including a failed step, falls through to the offer path below, unchanged.
+		if VoiceV4HostCall.shared.mayBeEncryptedRefusal(line: line) {
+			VoiceLineVerifier.verifyOuter(line: line, lineFrom: from) { verified in
+				if verified, VoiceV4HostCall.shared.peerRefusedOutgoing(line: line, from: from) {
+					return
+				}
+				handleOfferLine(line: line, from: from)
+			}
+			return
+		}
 		// No voice signal in the raw line, so nothing here may suppress or drive a call. Only the offer path runs,
 		// and it verifies the envelope and the inner offer itself before any decision is made.
 		handleOfferLine(line: line, from: from)

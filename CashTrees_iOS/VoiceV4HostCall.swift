@@ -47,7 +47,9 @@ enum VoiceV4PeerEndRule {
 /// Caller-side rule for a verified refusal of this device's own V4 ring before connect: a reject (declined or busy) or a
 /// timeout from the callee. Pure, so each condition is testable. All must hold; any one failing leaves the line unhandled.
 /// 1. this call has not connected (`active` is false);
-/// 2. the inner message is protocol 4 and carries one of the three refusal reasons for its type;
+/// 2. the inner message carries one of the refusal reasons for its type. Its protocol is 4 when the key is present: a
+///    refusal (`voice_call_reject_v1`) may omit the key, any other type must carry 4. A present key must be the integer 4
+///    (null, a string, 3, a fraction or a boolean are refused);
 /// 3. callId and sessionId are this call's;
 /// 4. the verified sender, the inner `from` are this call's peer, and the inner `to` is the local EOA.
 enum VoiceV4OutgoingRefusalRule {
@@ -62,7 +64,12 @@ enum VoiceV4OutgoingRefusalRule {
         // 1
         guard !call.active else { return false }
         // 2
-        guard OfferV4Verifier.integer(inner["proto"]) == 4, let type = inner["type"] as? String else { return false }
+        guard let type = inner["type"] as? String else { return false }
+        if inner.keys.contains("proto") {
+            guard OfferV4Verifier.integer(inner["proto"]) == 4 else { return false }
+        } else {
+            guard type == "voice_call_reject_v1" else { return false }
+        }
         let reason = inner["reason"] as? String
         switch type {
         case "voice_call_reject_v1":
@@ -536,7 +543,9 @@ final class VoiceV4HostCall {
     /// call's own sids only. Returns true when the line is taken here; any other line falls through to the existing handlers.
     @discardableResult
     func peerRefusedOutgoing(line: String, from: String) -> Bool {
-        guard let call, VoiceV4OutgoingRefusalRule.inspects(isCaller: call.role == .caller, active: call.active) else { return false }
+        guard let call, VoiceV4OutgoingRefusalRule.inspects(isCaller: call.role == .caller, active: call.active),
+              Self.current(call.eoa)
+        else { return false }
         guard let inner = Self.outgoingRefusalInner(line: line, call: call),
               VoiceV4OutgoingRefusalRule.admit(inner: inner, lineFrom: from,
                                                call: (call.callId, call.sessionId, call.peer, call.eoa, call.active))
@@ -545,14 +554,25 @@ final class VoiceV4HostCall {
         return true
     }
 
+    /// Whether an encrypted chat line may be this device's caller-side refusal: there is one unconnected outgoing ring and
+    /// the envelope text is a PGP armor. Only then is the line's outer signature checked before anything is opened.
+    func mayBeEncryptedRefusal(line: String) -> Bool {
+        guard let call, VoiceV4OutgoingRefusalRule.inspects(isCaller: call.role == .caller, active: call.active),
+              let text = VoiceLineVerifier.envelope(line)?.text
+        else { return false }
+        return text.contains("BEGIN PGP MESSAGE")
+    }
+
     /// The signed envelope text of the line, read as plaintext JSON or opened with this call's own temporary keys (cv, cV).
+    /// An opened inner layer must also be fresh, as a plaintext signal is checked before it reaches here.
     private static func outgoingRefusalInner(line: String, call: Call) -> [String: Any]? {
         guard let text = VoiceLineVerifier.envelope(line)?.text else { return nil }
         if let plain = jsonObject(text) { return plain }
         guard text.contains("BEGIN PGP MESSAGE") else { return nil }
         let sids = ["cv", "cV"].compactMap { (call.offer[$0] as? [String: Any])?["sid"] as? String }
         guard !sids.isEmpty,
-              case .success(let opened) = BeamioVoiceEphemeral.decryptInner(armor: text, localSids: sids)
+              case .success(let opened) = BeamioVoiceEphemeral.decryptInner(armor: text, localSids: sids),
+              VoiceLineVerifier.isFresh(opened.plaintext, nowMs: Double(now()))
         else { return nil }
         return jsonObject(opened.plaintext)
     }

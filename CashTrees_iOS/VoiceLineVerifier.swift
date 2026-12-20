@@ -89,4 +89,26 @@ enum VoiceLineVerifier {
             }
         }
     }
+
+    /// The outer check alone, for an encrypted inner layer that cannot be read before it is opened: the EIP-191 signer
+    /// of the envelope text is the envelope `from`, and that `from` is the line sender. The inner layer is not read here;
+    /// the caller opens it with the call's own temporary keys and applies the refusal rule. `verify` is unchanged.
+    static func verifyOuter(line: String, lineFrom: String, completion: @escaping (Bool) -> Void) {
+        let sender = lineFrom.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard let env = envelope(line),
+              env.from.lowercased() == sender,
+              env.text.contains("BEGIN PGP MESSAGE")
+        else {
+            completion(false)
+            return
+        }
+        BeamioOpenPgpHost.shared.verifyMessage(text: env.text, signature: env.signMessage) { result in
+            switch result {
+            case .success(let recovered):
+                completion(recovered.lowercased() == sender)
+            case .failure:
+                completion(false)
+            }
+        }
+    }
 }
