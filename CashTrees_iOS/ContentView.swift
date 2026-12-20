@@ -3515,11 +3515,11 @@ struct ContentView: View {
             }
             if inCall.presented && !inCall.externalHostActive {
                 BeamioInCallScreen(model: inCall)
-                    .transition(.move(edge: .trailing))
+                    .transition(BeamioInCallScreen.presentationTransition)
                     .zIndex(100)
             }
         }
-        .animation(.easeOut(duration: 0.3), value: inCall.presented)
+        .animation(BeamioInCallScreen.presentationAnimation, value: inCall.presented)
         .onChange(of: inCall.presented) { _, presented in
             if !presented { webLoadState.callScreenDismissed() }
         }

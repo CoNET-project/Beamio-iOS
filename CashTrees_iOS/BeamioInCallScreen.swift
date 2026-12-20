@@ -150,6 +150,10 @@ final class BeamioInCallScreenModel: ObservableObject {
 	/// CallKit; torn down when `.active` so ContentView shows InCall.
 	private var hostWindow: UIWindow?
 	private var hostController: UIHostingController<BeamioInCallScreen>?
+	/// Bumped by every `end` and every `begin`, so a deferred display reset from an earlier exit cannot touch a later call.
+	private var exitGeneration = 0
+	/// True from `end` until the deferred display reset has run (or a new call has run it early).
+	private var exitDisplayPending = false
 
 	private init() {}
 
@@ -262,6 +266,9 @@ final class BeamioInCallScreenModel: ObservableObject {
 	/// activation, own-URL open, timed retries, fsynced breadcrumbs) costs
 	/// hundreds of milliseconds on the main thread before the screen paints.
 	func begin(callId: String, sessionId: String, tag: String, address: String, foregroundDial: Bool = false) {
+		exitGeneration &+= 1
+		// A new call must not inherit the picture or the errors of the call that just left.
+		if exitDisplayPending { resetExitDisplayState() }
 		let sameLiveCall = live && self.callId == callId
 		self.callId = callId
 		self.sessionId = sessionId
@@ -595,9 +602,28 @@ final class BeamioInCallScreenModel: ObservableObject {
 		BeamioPeerVideoNotice.callEnded()
 		live = false
 		presented = false
+		speakerOn = false
+		// The screen is still on its way out: keep what it shows (timer or
+		// "calling", peer picture, mute and video state) until the exit has
+		// finished. Only the reset of these display fields waits.
+		exitGeneration &+= 1
+		exitDisplayPending = true
+		let generation = exitGeneration
+		DispatchQueue.main.asyncAfter(deadline: .now() + Self.exitDisplayHoldSeconds) { [weak self] in
+			guard let self, generation == self.exitGeneration, !self.live else { return }
+			self.resetExitDisplayState()
+		}
+		NSLog("[BeamioInCall] end callId=%@", callId)
+	}
+
+	/// Longer than the 0.3 s exit animation in ContentView.
+	static let exitDisplayHoldSeconds: TimeInterval = 0.35
+
+	/// Runs after the exit animation. A call that started meanwhile has bumped `exitGeneration` and skips this.
+	private func resetExitDisplayState() {
+		exitDisplayPending = false
 		connected = true
 		muted = false
-		speakerOn = false
 		remoteVideoOn = false
 		remoteVideoImage = nil
 		videoError = nil
@@ -605,7 +631,6 @@ final class BeamioInCallScreenModel: ObservableObject {
 		prepareError = ""
 		reconnecting = false
 		endNotice = ""
-		NSLog("[BeamioInCall] end callId=%@", callId)
 	}
 
 	/// Compatibility entry used by scenePhase / becameActive / deep link.
@@ -860,6 +885,15 @@ struct BeamioInCallScreen: View {
 	}
 
 	private let buttonSize: CGFloat = 78
+
+	/// Presentation of the shell call screen (ContentView and the exit render tests use this one definition).
+	/// Entry slides in from the trailing edge; removal fades out in place, so the picture never drifts sideways.
+	static let presentationTransition: AnyTransition = .asymmetric(
+		insertion: .move(edge: .trailing),
+		removal: .opacity
+	)
+	/// Matches the 0.3 s exit animation; the deferred display reset waits slightly longer than this.
+	static let presentationAnimation: Animation = .easeOut(duration: 0.3)
 
 	var body: some View {
 		ZStack {

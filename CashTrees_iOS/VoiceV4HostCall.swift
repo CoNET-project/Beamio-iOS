@@ -90,6 +90,21 @@ enum VoiceV4OutgoingRefusalRule {
     }
 }
 
+extension VoiceV4OutgoingRefusalRule {
+    /// The page event for a refusal that `admit` has accepted: declined → callRejected, busy → callBusy, timeout →
+    /// callTimedOut. Only read after admission, so it never widens what is admitted.
+    static func outcomeEvent(inner: [String: Any]) -> String? {
+        let type = inner["type"] as? String
+        let reason = inner["reason"] as? String
+        if type == "voice_call_reject_v1" {
+            if reason == "declined" { return "callRejected" }
+            if reason == "busy" { return "callBusy" }
+        }
+        if type == "voice_call_timeout_v1", reason == "timeout" { return "callTimedOut" }
+        return nil
+    }
+}
+
 final class VoiceV4HostCall {
     static let shared = VoiceV4HostCall(verification: CashTrees_iOSApp.voiceV4Verification)
 
@@ -110,6 +125,9 @@ final class VoiceV4HostCall {
         var deactivateAudio: () -> Void
         var end: (String, String) -> Void
         var legacyEnded: (String, String) -> Void
+        /// Page event for an outcome the page must show (callRejected, callBusy, callTimedOut). Goes through the page
+        /// bridge only, so no CallKit or uplink side effect.
+        var outcomeEvent: (String, String, String) -> Void = { BeamioVoipIncomingBootstrap.shared.emitToWeb($0, callId: $1, sessionId: $2) }
         var mediaReceived: (UInt8, Data) -> Void
 
         static let callKit = SystemIO(
@@ -134,6 +152,7 @@ final class VoiceV4HostCall {
             deactivateAudio: { BeamioVoipIncomingBootstrap.shared.callKit.deactivateV4Audio() },
             end: { BeamioVoipIncomingBootstrap.shared.callKit.endV4(callId: $0, sessionId: $1) },
             legacyEnded: { BeamioVoipIncomingBootstrap.shared.emitCallActionToWeb("callEnded", callId: $0, sessionId: $1) },
+            outcomeEvent: { BeamioVoipIncomingBootstrap.shared.emitToWeb($0, callId: $1, sessionId: $2) },
             mediaReceived: { kind, payload in
                 if kind == 1 { BeamioNativeVoiceChannel.shared.deliverV4Video(payload) }
             }
@@ -548,9 +567,10 @@ final class VoiceV4HostCall {
         else { return false }
         guard let inner = Self.outgoingRefusalInner(line: line, call: call),
               VoiceV4OutgoingRefusalRule.admit(inner: inner, lineFrom: from,
-                                               call: (call.callId, call.sessionId, call.peer, call.eoa, call.active))
+                                               call: (call.callId, call.sessionId, call.peer, call.eoa, call.active)),
+              let outcome = VoiceV4OutgoingRefusalRule.outcomeEvent(inner: inner)
         else { return false }
-        finish(call, cause: nil)
+        finish(call, cause: nil, outcome: outcome)
         return true
     }
 
@@ -1187,7 +1207,7 @@ final class VoiceV4HostCall {
     }
 
     private func finish(_ call: Call, cause: VoiceV4RuntimeSession.Terminal?, endSystem: Bool = true,
-                        fulfill: (() -> Void)? = nil) {
+                        fulfill: (() -> Void)? = nil, outcome: String? = nil) {
         guard self.call === call else { return }
         call.finished = true
         BeamioConetChatModule.voiceV4MarkEnded(callId: call.callId, sessionId: call.sessionId)
@@ -1232,6 +1252,8 @@ final class VoiceV4HostCall {
                 send(["action": "chatModuleEvent", "event": event])
             }
             send(identity.merging(["action": "voiceV4Terminal", "cause": cause.rawValue]) { _, new in new })
+        } else if let outcome {
+            system.outcomeEvent(outcome, call.callId, call.sessionId)
         } else {
             system.legacyEnded(call.callId, call.sessionId)
         }

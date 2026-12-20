@@ -411,4 +411,205 @@ struct VoiceV4OutgoingRefusalRouteTests {
                     local: "0x" + String(repeating: "1", count: 40), active: true)
         #expect(!VoiceV4OutgoingRefusalRule.admit(inner: inner, lineFrom: call.peer, call: call))
     }
+
+    // MARK: - Outcome event: exactly one result event to the page, and no callEnded
+
+    /// One action the host emitted toward the page, with the ids it carried, and whether the call was already ended
+    /// (not owned, strictly ended) at the moment of emission.
+    struct OutcomeEvent: Equatable {
+        let action: String
+        let callId: String
+        let sessionId: String
+    }
+
+    /// Records the page-bound events. Both the result path and the legacy callEnded path reach the page through the same
+    /// bridge, so one recorder sees every event the host emits.
+    final class OutcomeLog {
+        var events: [OutcomeEvent] = []
+        var endedAtEmit: [Bool] = []
+        var actions: [String] { events.map(\.action) }
+    }
+
+    /// Installs the recording bridge for one case and clears it at the end.
+    private func withOutcomeLog(_ body: (OutcomeLog) async throws -> Void) async throws {
+        let log = OutcomeLog()
+        BeamioVoipIncomingBootstrap.shared.setWebBridge { action, callId, sessionId in
+            log.events.append(OutcomeEvent(action: action, callId: callId, sessionId: sessionId))
+            log.endedAtEmit.append(
+                !VoiceV4HostCall.shared.owns(callId: callId, sessionId: sessionId)
+                && BeamioNativeVoiceSignaling.wasStrictEnded(callId: callId, sessionId: sessionId)
+            )
+        }
+        defer { BeamioVoipIncomingBootstrap.shared.setWebBridge(nil) }
+        try await body(log)
+    }
+
+    /// RED before the fix: the refusal emits callEnded through the legacy path, not the outcome event.
+    @Test @MainActor func encryptedDeclinedEmitsOnlyCallRejected() async throws {
+        try await withOutcomeLog { log in
+            try await withRing { ring in
+                Self.deliver(Self.line(ring, Self.inner(ring, reason: "declined")), from: Self.callee)
+                #expect(await Self.waitEnded(ring, seconds: 6))
+                #expect(log.actions == ["callRejected"], "a declined refusal must emit exactly one callRejected and no callEnded, got \(log.actions)")
+                #expect(log.events.first?.callId == ring.callId && log.events.first?.sessionId == ring.sessionId,
+                        "the outcome event must carry this call's own callId and sessionId")
+                #expect(log.endedAtEmit == [true], "the call must already be ended and marked when the event is emitted")
+            }
+        }
+    }
+
+    /// RED before the fix: a busy refusal must emit callBusy, not callEnded.
+    @Test @MainActor func encryptedBusyEmitsOnlyCallBusy() async throws {
+        try await withOutcomeLog { log in
+            try await withRing { ring in
+                Self.deliver(Self.line(ring, Self.inner(ring, reason: "busy")), from: Self.callee)
+                #expect(await Self.waitEnded(ring, seconds: 6))
+                #expect(log.actions == ["callBusy"], "a busy refusal must emit exactly one callBusy, got \(log.actions)")
+            }
+        }
+    }
+
+    /// RED before the fix: a timeout from the callee must emit callTimedOut, not callEnded.
+    @Test @MainActor func encryptedTimeoutEmitsOnlyCallTimedOut() async throws {
+        try await withOutcomeLog { log in
+            try await withRing { ring in
+                let timeout = Self.inner(ring, type: "voice_call_timeout_v1", reason: "timeout")
+                Self.deliver(Self.line(ring, timeout), from: Self.callee)
+                #expect(await Self.waitEnded(ring, seconds: 6))
+                #expect(log.actions == ["callTimedOut"], "a timeout must emit exactly one callTimedOut, got \(log.actions)")
+            }
+        }
+    }
+
+    /// RED before the fix: a plaintext declined refusal with proto 4 emits callRejected.
+    @Test @MainActor func plaintextProto4DeclinedEmitsCallRejected() async throws {
+        try await withOutcomeLog { log in
+            try await withRing { ring in
+                Self.deliver(Self.line(ring, Self.inner(ring, reason: "declined", proto: 4), encrypted: false), from: Self.callee)
+                #expect(await Self.waitEnded(ring, seconds: 6))
+                #expect(log.actions == ["callRejected"], "a plaintext proto 4 refusal must emit exactly one callRejected, got \(log.actions)")
+            }
+        }
+    }
+
+    /// RED before the fix: an identical second refusal after the ring has ended emits nothing further.
+    @Test @MainActor func duplicateRefusalEmitsOneOutcomeEvent() async throws {
+        try await withOutcomeLog { log in
+            try await withRing { ring in
+                let refusal = Self.line(ring, Self.inner(ring, reason: "declined"))
+                Self.deliver(refusal, from: Self.callee)
+                #expect(await Self.waitEnded(ring, seconds: 6))
+                Self.deliver(refusal, from: Self.callee)
+                await Self.settle(seconds: 1)
+                #expect(log.actions == ["callRejected"], "a duplicate refusal must not emit a second event, got \(log.actions)")
+            }
+        }
+    }
+
+    /// Negative controls, passing before and after the fix: none of these lines may emit an outcome event or end the ring.
+    @Test @MainActor func refusalsThatAreNotAdmittedEmitNoOutcomeEvent() async throws {
+        try await withOutcomeLog { log in
+            try await withRing { ring in
+                Self.deliver(Self.line(ring, Self.inner(ring, reason: "declined"), signer: Self.strangerKey), from: Self.callee)
+                Self.deliver(Self.line(ring, Self.inner(ring, reason: "declined"), envelopeFrom: Self.stranger), from: Self.callee)
+                Self.deliver(Self.line(ring, Self.inner(ring, reason: "declined", from: Self.stranger)), from: Self.callee)
+                Self.deliver(Self.line(ring, Self.inner(ring, reason: "declined", to: Self.stranger)), from: Self.callee)
+                Self.deliver(Self.line(ring, Self.inner(ring, reason: "declined", callId: Self.hex32())), from: Self.callee)
+                Self.deliver(Self.line(ring, Self.inner(ring, reason: "declined", sessionId: Self.hex32())), from: Self.callee)
+                Self.deliver(Self.line(ring, Self.inner(ring, reason: "declined", proto: 3)), from: Self.callee)
+                Self.deliver(Self.line(ring, Self.inner(ring, reason: "declined", proto: 5)), from: Self.callee)
+                Self.deliver(Self.line(ring, Self.inner(ring, reason: "declined", proto: NSNull())), from: Self.callee)
+                Self.deliver(Self.line(ring, Self.inner(ring, type: "voice_call_timeout_v1", reason: "timeout", proto: nil)), from: Self.callee)
+                Self.deliver(Self.line(ring, Self.inner(ring, reason: "declined", expiresAt: 1)), from: Self.callee)
+                await Self.settle(seconds: 2.5)
+                #expect(log.events.isEmpty, "no rejected refusal may emit an outcome event or callEnded, got \(log.actions)")
+                #expect(!Self.ended(ring), "no rejected refusal may end the ring")
+            }
+        }
+    }
+
+    /// A refusal arriving after the local end has already torn the call down emits no outcome event.
+    @Test @MainActor func refusalAfterLocalEndEmitsNoOutcomeEvent() async throws {
+        try await withOutcomeLog { log in
+            try await withRing { ring in
+                VoiceV4HostCall.shared.systemReset()
+                log.events.removeAll()
+                Self.deliver(Self.line(ring, Self.inner(ring, reason: "declined")), from: Self.callee)
+                await Self.settle(seconds: 2)
+                #expect(log.events.isEmpty, "a refusal after the local end must not emit an outcome event, got \(log.actions)")
+            }
+        }
+    }
+
+    // MARK: - Clear order: the system call ends and the own offer is cleared before the outcome event
+
+    /// The steps a private host takes on its way out of an admitted refusal, in order.
+    final class OrderLog {
+        var steps: [String] = []
+    }
+
+    /// A ring on a private host whose system calls, own-offer reset and page event are recorded in order. The shared host
+    /// keeps the product CallKit stand-in, so the order is observed here with the same product code.
+    private func withRecordingRing(_ body: (OrderLog, Ring, VoiceV4HostCall) async throws -> Void) async throws {
+        let callId = Self.hex32()
+        let sessionId = Self.hex32()
+        let cvSid = Self.hex32()
+        let cVSid = Self.hex32()
+        let log = OrderLog()
+        let io = VoiceV4HostCall.SystemIO(
+            hasCall: { false },
+            isRinging: { _, _ in false },
+            report: { _, _, done in done(nil) },
+            start: { _, _, _ in },
+            connected: { _, _, _ in },
+            closeSurface: { _ in log.steps.append("closeSurface") },
+            deactivateAudio: { },
+            end: { _, _ in log.steps.append("end") },
+            legacyEnded: { _, _ in log.steps.append("legacyEnded") },
+            outcomeEvent: { action, _, _ in log.steps.append("event:" + action) },
+            mediaReceived: { _, _ in }
+        )
+        try await VoiceHostPointerGate.run {
+            let savedAccount = BeamioNativeAccountPointer.get()
+            try await VoiceV4FixtureGuardian.withInstalledAsync {
+                BeamioNativeAccountPointer.set(Self.local)
+                BeamioNativeAccountPointer.acceptRun(Self.local)
+                let host = VoiceV4HostCall(verification: CashTrees_iOSApp.voiceV4Verification, system: io)
+                defer {
+                    host.systemReset()
+                    BeamioNativeAccountPointer.dropRun()
+                    if savedAccount.isEmpty { BeamioNativeAccountPointer.clear() }
+                    else { BeamioNativeAccountPointer.set(savedAccount) }
+                    BeamioVoiceEphemeral.clear(sid: cvSid)
+                    BeamioVoiceEphemeral.clear(sid: cVSid)
+                }
+                try await Task.sleep(for: .seconds(1))
+                try #require(await TestSupportSdkState.requireVerificationHost())
+                guard let key = Self.preparedKey(cvSid) else {
+                    Issue.record("the caller temporary PGP key could not be prepared")
+                    return
+                }
+                let ring = Ring(callId: callId, sessionId: sessionId, cvSid: cvSid, cVSid: cVSid,
+                                cvArmor: key.armor, cvFpr: key.fpr)
+                host.pageReady(eoa: Self.local, emit: { _, _ in })
+                let offerBody = Self.offer(callId: callId, sessionId: sessionId, cvSid: cvSid, cVSid: cVSid)
+                #expect(host.retainOutgoing(["generation": Self.hex32(), "result": ["offer": offerBody]],
+                                            reset: { log.steps.append("clearOwnOffer") }))
+                try #require(host.owns(callId: callId, sessionId: sessionId))
+                try await body(log, ring, host)
+            }
+        }
+    }
+
+    /// Passes on the fixed code: the event follows the system end and the own-offer clear, and the clear runs exactly once.
+    /// Negative control: with the event moved ahead of the clear, this case must go red.
+    @Test @MainActor func outcomeEventComesAfterSystemEndAndOwnOfferClearOnce() async throws {
+        try await withRecordingRing { log, ring, host in
+            host.peerRefusedOutgoing(line: Self.line(ring, Self.inner(ring, reason: "declined")), from: Self.callee)
+            #expect(log.steps == ["closeSurface", "end", "clearOwnOffer", "event:callRejected"],
+                    "the order must be system end, then own-offer clear, then the single outcome event, got \(log.steps)")
+            #expect(log.steps.filter { $0 == "clearOwnOffer" }.count == 1, "the own offer must be cleared exactly once")
+            #expect(!log.steps.contains("legacyEnded"), "no callEnded may follow the outcome event")
+        }
+    }
 }
