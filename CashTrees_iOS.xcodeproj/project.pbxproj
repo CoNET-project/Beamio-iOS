@@ -493,10 +493,10 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
-				BEAMIO_PWA_EXPECTED_ZIP_SHA256 = 54a7ce74f5e53fac537d8dbc97c1d71f7e4a92b11133995967387d34cb210a52;
+				BEAMIO_PWA_EXPECTED_ZIP_SHA256 = 987df79a315b9352e6c4644df48f9e2fe7efcf7b47568daefbb769a7a733b3cc;
 				CODE_SIGN_ENTITLEMENTS = CashTrees_iOS/CashTrees.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 135;
+				CURRENT_PROJECT_VERSION = 136;
 				DEVELOPMENT_TEAM = 23YYTMA7YQ;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -537,10 +537,10 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
-				BEAMIO_PWA_EXPECTED_ZIP_SHA256 = 54a7ce74f5e53fac537d8dbc97c1d71f7e4a92b11133995967387d34cb210a52;
+				BEAMIO_PWA_EXPECTED_ZIP_SHA256 = 987df79a315b9352e6c4644df48f9e2fe7efcf7b47568daefbb769a7a733b3cc;
 				CODE_SIGN_ENTITLEMENTS = "CashTrees_iOS/CashTrees-Release.entitlements";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 135;
+				CURRENT_PROJECT_VERSION = 136;
 				DEVELOPMENT_TEAM = 23YYTMA7YQ;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -704,7 +704,7 @@
 /* Begin XCLocalSwiftPackageReference section */
 		D0CC00022FC2000010000002 /* XCLocalSwiftPackageReference "chat-sdk-ios" */ = {
 			isa = XCLocalSwiftPackageReference;
-			relativePath = "../../chat-sdk-ios/v027-20261219";
+			relativePath = "../../chat-sdk-ios/v028-pub";
 		};
 /* End XCLocalSwiftPackageReference section */
 /* Begin XCRemoteSwiftPackageReference section */

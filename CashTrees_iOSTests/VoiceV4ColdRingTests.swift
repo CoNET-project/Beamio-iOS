@@ -424,3 +424,77 @@ struct VoiceV4ColdRingTests {
         }
     }
 }
+
+/// Caller-side refusal rule: a verified reject or timeout from the callee ends only this device's own pre-connect ring.
+@Suite(.serialized)
+struct VoiceV4OutgoingRefusalRuleTests {
+    private static let local = "0x" + String(repeating: "a", count: 40)
+    private static let peer = "0x" + String(repeating: "b", count: 40)
+    private static let callId = String(repeating: "1", count: 32)
+    private static let sessionId = String(repeating: "2", count: 32)
+
+    private static func inner(type: String = "voice_call_reject_v1", reason: String? = "declined", proto: Int = 4,
+                              callId: String = callId, sessionId: String = sessionId,
+                              from: String = peer, to: String = local) -> [String: Any] {
+        var body: [String: Any] = ["type": type, "proto": proto, "callId": callId, "sessionId": sessionId,
+                                   "from": from, "to": to, "createdAt": 1_800_000_000_000, "expiresAt": 1_800_000_060_000,
+                                   "timestamp": 1_800_000_000_000]
+        if let reason { body["reason"] = reason }
+        return body
+    }
+
+    private static func admit(_ body: [String: Any], lineFrom: String = peer, active: Bool = false,
+                              callId: String = callId, sessionId: String = sessionId) -> Bool {
+        VoiceV4OutgoingRefusalRule.admit(inner: body, lineFrom: lineFrom,
+                                         call: (callId, sessionId, peer, local, active))
+    }
+
+    @Test func declinedRejectFromThePeerEndsThisRing() {
+        #expect(Self.admit(Self.inner()))
+    }
+
+    @Test func busyRejectFromThePeerEndsThisRing() {
+        #expect(Self.admit(Self.inner(reason: "busy")))
+    }
+
+    @Test func timeoutFromThePeerEndsThisRing() {
+        #expect(Self.admit(Self.inner(type: "voice_call_timeout_v1", reason: "timeout")))
+    }
+
+    @Test func aRejectForAnotherCallDoesNotEndThisRing() {
+        #expect(!Self.admit(Self.inner(callId: String(repeating: "3", count: 32))))
+        #expect(!Self.admit(Self.inner(sessionId: String(repeating: "4", count: 32))))
+    }
+
+    @Test func aRejectOnceTheCallIsActiveDoesNotEndIt() {
+        #expect(!Self.admit(Self.inner(), active: true))
+    }
+
+    @Test func aRejectFromSomeoneElseDoesNotEndThisRing() {
+        let other = "0x" + String(repeating: "c", count: 40)
+        #expect(!Self.admit(Self.inner(from: other), lineFrom: other))
+        #expect(!Self.admit(Self.inner(), lineFrom: other))
+    }
+
+    @Test func aRejectNotAddressedToThisAccountDoesNotEndThisRing() {
+        #expect(!Self.admit(Self.inner(to: "0x" + String(repeating: "d", count: 40))))
+    }
+
+    @Test func aProtocolThreeOrUnknownReasonIsNotAdmitted() {
+        #expect(!Self.admit(Self.inner(proto: 3)))
+        #expect(!Self.admit(Self.inner(reason: "relay")))
+        #expect(!Self.admit(Self.inner(type: "voice_call_timeout_v1", reason: "declined")))
+    }
+
+    @Test func otherControlTypesAreLeftToTheExistingHandlers() {
+        #expect(!Self.admit(Self.inner(type: "voice_end_v1", reason: nil)))
+        #expect(!Self.admit(Self.inner(type: "voice_call_accept_v1", reason: nil)))
+    }
+
+    /// Before any decryption: a connected call, or a call this device received, never opens a chat line for a refusal.
+    @Test func aConnectedOrIncomingCallNeverInspectsAChatLine() {
+        #expect(VoiceV4OutgoingRefusalRule.inspects(isCaller: true, active: false))
+        #expect(!VoiceV4OutgoingRefusalRule.inspects(isCaller: true, active: true))
+        #expect(!VoiceV4OutgoingRefusalRule.inspects(isCaller: false, active: false))
+    }
+}

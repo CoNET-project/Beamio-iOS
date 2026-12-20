@@ -334,6 +334,12 @@ enum BeamioNativeVoiceSignaling {
 
 	/// The chat-line handling for a line whose outer envelope is verified (a line carrying a voice_ signal).
 	static func handleVerifiedChatLine(line: String, from: String) {
+		// V4 caller, before connect: the callee's verified reject or timeout ends this device's own ring. The refusal's type
+		// may sit inside the encrypted inner layer, so this is not pre-filtered on the raw line. Any other line falls through
+		// unchanged, including the V3 dialer's reject below.
+		if VoiceV4HostCall.shared.peerRefusedOutgoing(line: line, from: from) {
+			return
+		}
 		// Call control (caller cancel / hang-up) is recognised by the chat module
 		// (v72: the SDK peer-control hook is not attached; the chat path above is the only driver.)
 		if let end = endSignal(in: line) {

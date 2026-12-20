@@ -44,6 +44,45 @@ enum VoiceV4PeerEndRule {
     }
 }
 
+/// Caller-side rule for a verified refusal of this device's own V4 ring before connect: a reject (declined or busy) or a
+/// timeout from the callee. Pure, so each condition is testable. All must hold; any one failing leaves the line unhandled.
+/// 1. this call has not connected (`active` is false);
+/// 2. the inner message is protocol 4 and carries one of the three refusal reasons for its type;
+/// 3. callId and sessionId are this call's;
+/// 4. the verified sender, the inner `from` are this call's peer, and the inner `to` is the local EOA.
+enum VoiceV4OutgoingRefusalRule {
+    /// Runs before any decryption: only a pre-connect ring on this device's caller side is inspected at all. A connected
+    /// call, or a call this device received, never tries to open a chat line here.
+    static func inspects(isCaller: Bool, active: Bool) -> Bool {
+        isCaller && !active
+    }
+
+    static func admit(inner: [String: Any], lineFrom: String,
+                      call: (callId: String, sessionId: String, peer: String, local: String, active: Bool)) -> Bool {
+        // 1
+        guard !call.active else { return false }
+        // 2
+        guard OfferV4Verifier.integer(inner["proto"]) == 4, let type = inner["type"] as? String else { return false }
+        let reason = inner["reason"] as? String
+        switch type {
+        case "voice_call_reject_v1":
+            guard reason == "declined" || reason == "busy" else { return false }
+        case "voice_call_timeout_v1":
+            guard reason == "timeout" else { return false }
+        default:
+            return false
+        }
+        // 3
+        guard inner["callId"] as? String == call.callId, inner["sessionId"] as? String == call.sessionId else { return false }
+        // 4
+        guard lineFrom.lowercased() == call.peer.lowercased(),
+              (inner["from"] as? String)?.lowercased() == call.peer.lowercased(),
+              (inner["to"] as? String)?.lowercased() == call.local.lowercased()
+        else { return false }
+        return true
+    }
+}
+
 final class VoiceV4HostCall {
     static let shared = VoiceV4HostCall(verification: CashTrees_iOSApp.voiceV4Verification)
 
@@ -490,6 +529,36 @@ final class VoiceV4HostCall {
                                        nowMs: Self.now()) else { return false }
         finish(call, cause: .authenticatedPeerEnd)
         return true
+    }
+
+    /// Caller side, before connect: a verified reject or timeout from the callee ends this device's own outgoing V4 ring and
+    /// system call once. The reject's inner layer is encrypted to this call's temporary key, so the line is opened with this
+    /// call's own sids only. Returns true when the line is taken here; any other line falls through to the existing handlers.
+    @discardableResult
+    func peerRefusedOutgoing(line: String, from: String) -> Bool {
+        guard let call, VoiceV4OutgoingRefusalRule.inspects(isCaller: call.role == .caller, active: call.active) else { return false }
+        guard let inner = Self.outgoingRefusalInner(line: line, call: call),
+              VoiceV4OutgoingRefusalRule.admit(inner: inner, lineFrom: from,
+                                               call: (call.callId, call.sessionId, call.peer, call.eoa, call.active))
+        else { return false }
+        finish(call, cause: nil)
+        return true
+    }
+
+    /// The signed envelope text of the line, read as plaintext JSON or opened with this call's own temporary keys (cv, cV).
+    private static func outgoingRefusalInner(line: String, call: Call) -> [String: Any]? {
+        guard let text = VoiceLineVerifier.envelope(line)?.text else { return nil }
+        if let plain = jsonObject(text) { return plain }
+        guard text.contains("BEGIN PGP MESSAGE") else { return nil }
+        let sids = ["cv", "cV"].compactMap { (call.offer[$0] as? [String: Any])?["sid"] as? String }
+        guard !sids.isEmpty,
+              case .success(let opened) = BeamioVoiceEphemeral.decryptInner(armor: text, localSids: sids)
+        else { return nil }
+        return jsonObject(opened.plaintext)
+    }
+
+    private static func jsonObject(_ text: String) -> [String: Any]? {
+        (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any]
     }
 
     /// A verified cancel from the peer (`voice_end_v1` or `voice_call_timeout_v1`). It ends the call when callId,
