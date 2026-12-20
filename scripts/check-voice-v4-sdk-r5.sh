@@ -14,10 +14,10 @@ if [[ -n "$(git -C "$sdk_dir" status --porcelain)" ]]; then
 fi
 # Linked-tree check. The checks above are kept unchanged.
 # Fail-closed: the SDK directory is read from the project's own ConetChatSDK package reference, not from a fixed path.
-# Pin (formal release tag v0.2.9 of chat-sdk-ios): the PUSHED SDK commit 0a00555bc4f4380000ee30ffdecdb4f8f4282fc3, read back from the remote main and the tag.
+# Pin (formal release tag v0.2.10 of chat-sdk-ios): the PUSHED SDK commit 150e2efb7fb47fc7bad86f646440f4ddba4ff7a9, read back from the remote main and the tag.
 # Formal tag pin. Relay-key checks below are unchanged.
-pin_commit="0a00555bc4f4380000ee30ffdecdb4f8f4282fc3"
-pin_tag="v0.2.9"
+pin_commit="150e2efb7fb47fc7bad86f646440f4ddba4ff7a9"
+pin_tag="v0.2.10"
 script_root="$(cd "$(dirname "$0")/.." && pwd -P)"
 pbxproj="$script_root/CashTrees_iOS.xcodeproj/project.pbxproj"
 if [[ ! -r "$pbxproj" ]]; then
