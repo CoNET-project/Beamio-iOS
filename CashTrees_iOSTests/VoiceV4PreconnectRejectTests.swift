@@ -863,13 +863,12 @@ struct VoiceV4PreconnectRejectTests {
             Gate.uplink = savedUplink
         }
         let eoa = Self.callee
-        // Production defaults: trust unknown and no uplink, so the path is closed.
-        #expect(Gate.coldPathOpen(eoa: eoa, pageMounted: false) == false)
         Gate.appIsActive = { false }
         Gate.trust = { _ in .confirmedNoPasscode }
         // Confirmed trust in the background still needs a wired uplink.
+        Gate.uplink = nil
         #expect(Gate.coldPathOpen(eoa: eoa, pageMounted: false) == false)
-        Gate.uplink = { _ in }
+        Gate.uplink = { _, _ in }
         #expect(Gate.coldPathOpen(eoa: eoa, pageMounted: false))
         // Locked and unknown never open it, even with an uplink.
         Gate.trust = { _ in .locked }
@@ -891,5 +890,94 @@ struct VoiceV4PreconnectRejectTests {
         model.begin(callId: id, sessionId: Self.sessionId, tag: "", address: Self.callee)
         #expect(model.connected)
         model.end(callId: id)
+    }
+    // MARK: - H38 GAP item 2: native accept uplink (fake seams, nothing leaves the process)
+
+    /// Records what the uplink seals, encrypts and posts. Calls may come from background queues.
+    nonisolated private final class UplinkProbe: @unchecked Sendable {
+        private let lock = NSLock()
+        private var encrypted: [String] = []
+        private var sealed: [(text: String, noPush: Bool)] = []
+        private var posts: [String] = []
+        func noteEncrypt(_ plaintext: String) { lock.lock(); encrypted.append(plaintext); lock.unlock() }
+        func noteSeal(_ text: String, noPush: Bool) { lock.lock(); sealed.append((text, noPush)); lock.unlock() }
+        func notePost(_ route: String) -> Bool { lock.lock(); posts.append(route); lock.unlock(); return true }
+        var postCount: Int { lock.lock(); defer { lock.unlock() }; return posts.count }
+        var encryptCount: Int { lock.lock(); defer { lock.unlock() }; return encrypted.count }
+        var firstEncrypted: String? { lock.lock(); defer { lock.unlock() }; return encrypted.first }
+        var firstSealNoPush: Bool? { lock.lock(); defer { lock.unlock() }; return sealed.first?.noPush }
+        var postRoutes: [String] { lock.lock(); defer { lock.unlock() }; return posts }
+    }
+
+    nonisolated private static let callerArmor = "-----STAND-IN-CALLER-TEMP-ARMOR-----"
+    nonisolated private static let callerFingerprint = String(repeating: "a", count: 40)
+
+    /// A minimal offer for the uplink: the caller's temporary key is what the accept is encrypted to.
+    nonisolated private static func uplinkOffer(callId: String, sessionId: String, fingerprint: String = callerFingerprint) -> [String: Any] {
+        ["type": "voice_call_offer_v1", "proto": 4, "callId": callId, "sessionId": sessionId,
+         "from": "0x" + String(repeating: "b", count: 40), "to": callee,
+         "cv": ["tempPgpArmor": callerArmor, "tempPgpFpr": fingerprint]]
+    }
+
+    nonisolated private static func uplinkAccept(callId: String, sessionId: String) -> [String: Any] {
+        ["type": "voice_call_accept_v1", "proto": 4, "callId": callId, "sessionId": sessionId,
+         "from": callee, "to": "0x" + String(repeating: "b", count: 40), "sig": "stand-in-sig"]
+    }
+
+    private func uplinkDependencies(_ probe: UplinkProbe, localEoa: String = Self.callee,
+                                    route: String = "stand-in-caller-route") -> VoiceV4ColdAcceptUplink.Dependencies {
+        VoiceV4ColdAcceptUplink.Dependencies(
+            prepareCallerMaterial: { _, done in
+                done(VoiceV4RingingSender.CallerMaterial(localEoa: localEoa, callerUserPgp: "stand-in-caller-pgp",
+                                                         callerRoute: route))
+            },
+            encryptInner: { plaintext, _, _ in probe.noteEncrypt(plaintext); return "inner-armor" },
+            sealChatMessage: { text, _, _, _, noPush in probe.noteSeal(text, noPush: noPush); return "sealed-armor" },
+            postSealedChatMessage: { _, routeArmor in probe.notePost(routeArmor) })
+    }
+
+    @Test func coldAcceptUplinkPostsOneSealedAcceptToThePinnedCallerRouteAndOnlyOnce() async {
+        let callId = String(repeating: "3", count: 16) + String(repeating: "e", count: 16)
+        let probe = UplinkProbe()
+        let uplink = VoiceV4ColdAcceptUplink(dependencies: uplinkDependencies(probe))
+        let offer = Self.uplinkOffer(callId: callId, sessionId: Self.sessionId)
+        let accept = Self.uplinkAccept(callId: callId, sessionId: Self.sessionId)
+        uplink.send(offer: offer, accept: accept)
+        #expect(await Self.waitFor { probe.postCount == 1 })
+        #expect(probe.postRoutes == ["stand-in-caller-route"])
+        #expect(probe.firstSealNoPush == true)
+        // The accept is the plaintext of the inner layer: the existing voice_call_accept_v1 type, nothing added.
+        #expect(probe.firstEncrypted?.contains("\"type\":\"voice_call_accept_v1\"") == true)
+        // A second send for the same call (the page or a retry) posts nothing more.
+        uplink.send(offer: offer, accept: accept)
+        try? await Task.sleep(for: .milliseconds(200))
+        #expect(probe.postCount == 1)
+        #expect(probe.encryptCount == 1)
+    }
+
+    @Test func coldAcceptUplinkSendsNothingWhenTheCallerKeyOrRouteDoNotMatch() async {
+        let callId = String(repeating: "4", count: 16) + String(repeating: "d", count: 16)
+        let offer = Self.uplinkOffer(callId: callId, sessionId: Self.sessionId)
+        let accept = Self.uplinkAccept(callId: callId, sessionId: Self.sessionId)
+        // Negative: the SDK material names another account.
+        let otherAccount = UplinkProbe()
+        VoiceV4ColdAcceptUplink(dependencies: uplinkDependencies(otherAccount, localEoa: "0x" + String(repeating: "f", count: 40)))
+            .send(offer: offer, accept: accept)
+        try? await Task.sleep(for: .milliseconds(200))
+        #expect(otherAccount.postCount == 0)
+        #expect(otherAccount.encryptCount == 0)
+        // Negative: the caller's route is empty.
+        let noRoute = UplinkProbe()
+        VoiceV4ColdAcceptUplink(dependencies: uplinkDependencies(noRoute, route: ""))
+            .send(offer: offer, accept: accept)
+        try? await Task.sleep(for: .milliseconds(200))
+        #expect(noRoute.postCount == 0)
+        // Negative: the offer's temporary key fingerprint is malformed, so nothing is encrypted at all.
+        let badFingerprint = UplinkProbe()
+        VoiceV4ColdAcceptUplink(dependencies: uplinkDependencies(badFingerprint))
+            .send(offer: Self.uplinkOffer(callId: callId, sessionId: Self.sessionId, fingerprint: "not-hex"), accept: accept)
+        try? await Task.sleep(for: .milliseconds(200))
+        #expect(badFingerprint.encryptCount == 0)
+        #expect(badFingerprint.postCount == 0)
     }
 }

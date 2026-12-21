@@ -364,8 +364,15 @@ final class VoiceV4HostCall {
               runtimeReady(eoa: call.eoa), Self.now() < call.deadline,
               let accept = body["accept"] as? [String: Any], let signature = accept["sig"] as? String else { return false }
         if let first = call.acceptSignature { return first == signature }
-        return openTransport(for: call, accept: accept)
+        // H38 item 3: the accept verified (RuntimeSession) and the transport opened, so the caller stops ringing now.
+        // A forged or cross-call accept never reaches here. The call timer and media still wait for active.
+        guard openTransport(for: call, accept: accept) else { return false }
+        Self.stopCallerRingback()
+        return true
     }
+
+    /// Test seam for the caller's ringback stop. Production stops the ringback tone with a fixed reason.
+    static var stopCallerRingback: () -> Void = { BeamioCallTonePlayer.shared.stopRingback(reason: "voice-v4-accept-verified") }
 
     func reportFromPage(_ body: [String: Any]) {
         let eoa = BeamioNativeAccountPointer.get().lowercased()
@@ -951,7 +958,7 @@ final class VoiceV4HostCall {
                 guard call.authorized, Self.current(call.eoa), Self.now() < call.deadline else { return }
                 if call.coldNative {
                     // H38: a cold native accept goes up natively only; a late page never sends a second one.
-                    if let uplink = VoiceV4ColdNoPasscode.uplink { uplink(pending) }
+                    if let uplink = VoiceV4ColdNoPasscode.uplink { uplink(call.offer, pending) }
                     else { VoiceV4SilentLog.point("cold_uplink_unwired") }
                     return
                 }
@@ -1366,23 +1373,30 @@ final class VoiceV4HostCall {
     }
 }
 
-/// Persisted passcode trust of one account (H38 §5, chat-sdk-ios 0.2.12). `unknown` covers missing, unreadable and
-/// untrusted records: none of them may be read as "no passcode".
+/// Persisted passcode trust of one account (H38 §5). `unknown` covers missing, unreadable and untrusted records:
+/// none of them may be read as "no passcode".
 enum VoiceV4PasscodeTrust: Equatable {
     case confirmedNoPasscode
     case locked
     case unknown
 }
 
-/// H38 §7.1/§7.2 cold native accept gate. The seams default to the closed state, so nothing changes until the SDK
-/// trust record (席1, IFACE-SDK.md) and the native accept uplink are wired in.
+/// H38 §7.1/§7.2 cold native accept gate. Production trust is the SDK's persisted standing (0.2.12); the uplink is the
+/// native accept sender below. Tests replace both seams.
 enum VoiceV4ColdNoPasscode {
-    /// Production: the trust record of 0.2.12. Until it lands every account is `.unknown` (fail closed).
+    /// Production: fail closed to `.unknown` until the chat-sdk-ios 0.2.12 pin is approved. The 0.2.11 formal pin has no
+    /// persisted-standing API, so the path stays closed in production. Replace with the 0.2.12 binding after the pin.
     static var trust: (_ eoa: String) -> VoiceV4PasscodeTrust = { _ in .unknown }
     /// Production: the application state at answer time. A CallKit answer from the background is not `.active`.
     static var appIsActive: () -> Bool = { UIApplication.shared.applicationState == .active }
-    /// Production: the native encrypted uplink of voice_call_accept_v1. Nil until wired; with nil the cold path is closed.
-    static var uplink: (([String: Any]) -> Void)?
+    /// Production: the native voice_call_accept_v1 uplink, once per call. Nil closes the path.
+    static var uplink: ((_ offer: [String: Any], _ pending: [String: Any]) -> Void)? = { offer, pending in
+        guard let accept = pending["accept"] as? [String: Any] else {
+            VoiceV4SilentLog.point("cold_uplink_no_accept")
+            return
+        }
+        VoiceV4ColdAcceptUplink.shared.send(offer: offer, accept: accept)
+    }
 
     /// Pure decision of H38 §7.1: only confirmedNoPasscode, a background answer and no mounted page open the path.
     static func allowsColdNativeAccept(trust: VoiceV4PasscodeTrust, pageMounted: Bool, appActive: Bool) -> Bool {
@@ -1393,6 +1407,93 @@ enum VoiceV4ColdNoPasscode {
     static func coldPathOpen(eoa: String, pageMounted: Bool) -> Bool {
         guard uplink != nil else { return false }
         return allowsColdNativeAccept(trust: trust(eoa), pageMounted: pageMounted, appActive: appIsActive())
+    }
+}
+
+/// H38 GAP item 2: the native voice_call_accept_v1 uplink. Used only by the cold path. It mirrors the protected ringing
+/// control: the accept is encrypted to the caller's temporary PGP key, sealed to the caller's pinned route with no push,
+/// and posted once per call. The caller material comes from the SDK's existing pinned-key check. No new wire format.
+final class VoiceV4ColdAcceptUplink {
+    struct Dependencies {
+        let prepareCallerMaterial: ([String: Any], @escaping (VoiceV4RingingSender.CallerMaterial?) -> Void) -> Void
+        let encryptInner: (String, String, String) -> String?
+        let sealChatMessage: (String, String, String, String, Bool) -> String?
+        let postSealedChatMessage: (String, String) -> Bool
+
+        static let live = Dependencies(
+            prepareCallerMaterial: { offer, completion in
+                BeamioConetChatModule.voiceV4PreparePreconnectReject(offer: offer, reason: "declined") { prepared in
+                    completion(prepared.map {
+                        VoiceV4RingingSender.CallerMaterial(localEoa: $0.localEoa, callerUserPgp: $0.callerUserPgp,
+                                                            callerRoute: $0.callerRoute)
+                    })
+                }
+            },
+            encryptInner: { plaintext, armor, fingerprint in
+                try? BeamioVoiceEphemeral.encryptInner(plaintext: plaintext, peerArmor: armor,
+                                                      peerFingerprint: fingerprint).get()
+            },
+            sealChatMessage: { text, local, peerPgp, route, noPush in
+                BeamioVoiceV3.sealChatMessage(text: text, localEoa: local, peerUserPgp: peerPgp,
+                                              peerRoute: route, noPush: noPush)
+            },
+            postSealedChatMessage: { armor, route in
+                BeamioVoiceV3.postSealedChatMessage(armor: armor, peerRoute: route)
+            })
+    }
+
+    static let shared = VoiceV4ColdAcceptUplink(dependencies: .live)
+
+    private let dependencies: Dependencies
+    private let lock = NSLock()
+    /// "callId:sessionId" of every accept this process has reserved. One accept per call, even if the page also tries.
+    private var reserved = Set<String>()
+
+    init(dependencies: Dependencies) {
+        self.dependencies = dependencies
+    }
+
+    /// Seals and posts the verified accept for this offer's caller. Silent on every failure: no reject and no busy.
+    func send(offer: [String: Any], accept: [String: Any]) {
+        guard let callId = offer["callId"] as? String, OfferV4Verifier.hex32(callId),
+              let sessionId = offer["sessionId"] as? String, OfferV4Verifier.hex32(sessionId),
+              let caller = (offer["from"] as? String)?.lowercased(), OfferV4Verifier.address(caller),
+              let local = (offer["to"] as? String)?.lowercased(), OfferV4Verifier.address(local),
+              let cv = offer["cv"] as? [String: Any],
+              let armor = cv["tempPgpArmor"] as? String, !armor.isEmpty,
+              let fingerprint = cv["tempPgpFpr"] as? String,
+              fingerprint.range(of: "^[0-9a-f]{40}$", options: .regularExpression) != nil,
+              let data = try? JSONSerialization.data(withJSONObject: accept, options: [.sortedKeys]),
+              let plaintext = String(data: data, encoding: .utf8)
+        else {
+            VoiceV4SilentLog.point("cold_uplink_bad_input")
+            return
+        }
+        let id = "\(callId):\(sessionId)"
+        lock.lock()
+        let fresh = reserved.insert(id).inserted
+        lock.unlock()
+        guard fresh else {
+            VoiceV4SilentLog.point("cold_uplink_duplicate")
+            return
+        }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            self.dependencies.prepareCallerMaterial(offer) { material in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    guard let material, material.localEoa.lowercased() == local,
+                          !material.callerUserPgp.isEmpty, !material.callerRoute.isEmpty,
+                          let inner = self.dependencies.encryptInner(plaintext, armor, fingerprint),
+                          let sealed = self.dependencies.sealChatMessage(inner, local,
+                              material.callerUserPgp, material.callerRoute, true),
+                          self.dependencies.postSealedChatMessage(sealed, material.callerRoute)
+                    else {
+                        VoiceV4SilentLog.point("cold_uplink_not_posted")
+                        return
+                    }
+                }
+            }
+        }
     }
 }
 
