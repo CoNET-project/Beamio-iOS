@@ -1161,4 +1161,184 @@ struct VoiceV4PreconnectRejectTests {
         #expect(probe.postCount == 1)
         #expect(probe.encryptCount == 1)
     }
+    // MARK: - H38 r4: cold native accept and a late page mount, end to end (callee path)
+
+    private final class LateMountToken {}
+
+    nonisolated private final class LateMountProbe: @unchecked Sendable {
+        private let lock = NSLock()
+        private var uplinks: [String] = []
+        private var pageAccepts = 0
+        private var pageUnlocks = 0
+        private var listens: [String: ([String: Any]) -> Void] = [:]
+        func noteUplink(_ callId: String) { lock.lock(); uplinks.append(callId); lock.unlock() }
+        func notePageAccept() { lock.lock(); pageAccepts += 1; lock.unlock() }
+        func notePageUnlock() { lock.lock(); pageUnlocks += 1; lock.unlock() }
+        func noteListen(sid: String, onMessage: @escaping ([String: Any]) -> Void) {
+            lock.lock(); listens[sid] = onMessage; lock.unlock()
+        }
+        func fireReady() {
+            lock.lock(); let all = Array(listens); lock.unlock()
+            for (sid, onMessage) in all {
+                onMessage(["ok": true, "type": "voice_ready", "listen": 3, "v": 2, "sessionId": sid])
+            }
+        }
+        var listenCount: Int { lock.lock(); defer { lock.unlock() }; return listens.count }
+        var uplinkCount: Int { lock.lock(); defer { lock.unlock() }; return uplinks.count }
+        var pageAcceptCount: Int { lock.lock(); defer { lock.unlock() }; return pageAccepts }
+        var pageUnlockCount: Int { lock.lock(); defer { lock.unlock() }; return pageUnlocks }
+    }
+
+    nonisolated private static func lateMountHex32() -> String {
+        var bytes = [UInt8](repeating: 0, count: 16)
+        _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        return bytes.map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// The caller's signed offer to the fixture callee, as in VoiceV4PeerCancelAfterAnswerTests (its helper is private there).
+    nonisolated private static func lateMountOffer(to: String, nowMs: Int64, callId: String, sessionId: String,
+                                                   key: [UInt8]) -> [String: Any] {
+        let from = BeamioNativeEthSigner.address(privateKey: key)!.lowercased()
+        let expires = nowMs + 120_000
+        let temp = "0x" + String(repeating: "d", count: 40)
+        let armor: String = {
+            if let url = Bundle(for: LateMountToken.self).url(forResource: "offer-accept", withExtension: "json"),
+               let root = try? JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any],
+               let offer = root["offer"] as? [String: Any],
+               let cv = offer["cv"] as? [String: Any],
+               let a = cv["relayArmor"] as? String { return a }
+            return ""
+        }()
+        func channel(_ role: String, sid: String) -> [String: Any] {
+            var ch: [String: Any] = ["sid": sid, "key": "AAAA", "wk": "AAAA", "temp": temp, "tempPgpFpr": "",
+                                     "relayArmor": armor]
+            var auth: [String: Any] = ["from": from, "validUntil": expires]
+            ch["auth"] = auth
+            let canonical = BeamioVoiceV4.authCanonical(callId: callId, sessionId: sessionId, role: role, channel: ch)!
+            auth["sig"] = BeamioNativeEthSigner.signEip191(privateKey: key, message: canonical)!
+            ch["auth"] = auth
+            return ch
+        }
+        var offer: [String: Any] = [
+            "type": "voice_call_offer_v1", "proto": 4, "callId": callId, "sessionId": sessionId,
+            "from": from, "to": to, "codec": "opus", "createdAt": nowMs, "expiresAt": expires,
+            "timestamp": nowMs, "cv": channel("cv", sid: String(repeating: "3", count: 32)),
+            "cV": channel("cV", sid: String(repeating: "4", count: 32)),
+        ]
+        let canonical = BeamioVoiceV4.offerCanonical(offer)!
+        offer["sig"] = BeamioNativeEthSigner.signEip191(privateKey: key, message: canonical)!
+        return offer
+    }
+
+    /// Answers one verified incoming call on a fresh host, with the trust seam and the uplink seam set for the case.
+    /// The relay IO is stand-in: the production relay table, recorded listens, no network.
+    private func withLateMountCall(trust: VoiceV4PasscodeTrust, mountBeforeReady: Bool,
+                                   _ body: (VoiceV4HostCall, LateMountProbe, String, () -> Void) async throws -> Void) async throws {
+        typealias Gate = VoiceV4ColdNoPasscode
+        let savedTrust = Gate.trust
+        let savedActive = Gate.appIsActive
+        let savedUplink = Gate.uplink
+        defer {
+            Gate.trust = savedTrust
+            Gate.appIsActive = savedActive
+            Gate.uplink = savedUplink
+        }
+        let probe = LateMountProbe()
+        Gate.trust = { _ in trust }
+        Gate.appIsActive = { false }
+        Gate.uplink = { _, pending in probe.noteUplink(pending["callId"] as? String ?? "") }
+        let callId = Self.lateMountHex32()
+        let sessionId = Self.lateMountHex32()
+        let eoa = VoiceV4FixtureGuardian.calleeEoa
+        let offer = Self.lateMountOffer(to: eoa, nowMs: Int64(Date().timeIntervalSince1970 * 1000),
+                                        callId: callId, sessionId: sessionId,
+                                        key: [UInt8](repeating: 0x11, count: 32))
+        let system = VoiceV4HostCall.SystemIO(
+            hasCall: { false }, isRinging: { _, _ in false },
+            report: { _, _, done in done(nil) }, start: { _, _, _ in },
+            connected: { _, _, _ in }, closeSurface: { _ in }, deactivateAudio: {},
+            end: { _, _ in }, legacyEnded: { _, _ in }, mediaReceived: { _, _ in })
+        let audio = VoiceV4HostCall.AudioIO(start: { _ in }, stop: {}, setMuted: { _ in }, play: { _ in })
+        try await VoiceHostPointerGate.run {
+            let savedAccount = BeamioNativeAccountPointer.get()
+            let host = VoiceV4HostCall(verification: VoiceV4FixtureGuardian.verification, system: system, audio: audio,
+                relayIO: { _, _ in Self.lateMountIO(probe) })
+            try await VoiceV4FixtureGuardian.withInstalledAsync {
+                BeamioNativeAccountPointer.set(eoa)
+                BeamioNativeAccountPointer.acceptRun(eoa)
+            // The accept is built only for a caller whose key verdict passed: seed it through the same chain mock the contract test uses.
+            let (chainArmor, chainSubkeyFp) = try VoiceV4RelayAnnounceTests.syntheticCallerKey()
+            let savedTransport = AddressPGPChain.transport
+            let offerRelayArmor = ((offer["cv"] as? [String: Any])?["relayArmor"] as? String) ?? ""
+            AddressPGPChain.transport = VoiceV4RelayAnnounceTests.mockChainTransport(
+                keyID: String(chainSubkeyFp.suffix(16)).uppercased(), armor: chainArmor, routeArmor: offerRelayArmor)
+            BeamioCallerKeyJudge.forgetVerdicts()
+            defer {
+                AddressPGPChain.transport = savedTransport
+                BeamioCallerKeyJudge.forgetVerdicts()
+            }
+            let verdict = BeamioCallerKeyJudge.judge(callerEoa: BeamioNativeEthSigner.address(privateKey: [UInt8](repeating: 0x11, count: 32))!.lowercased(),
+                                                     localEoa: eoa, callId: callId, sessionId: sessionId, now: Date())
+            try #require(verdict.passes)
+                defer {
+                    host.systemReset()
+                    BeamioNativeAccountPointer.dropRun()
+                    if savedAccount.isEmpty { BeamioNativeAccountPointer.clear() }
+                    else { BeamioNativeAccountPointer.set(savedAccount) }
+                }
+                host.retainIncoming(offer)
+                for _ in 0..<100 where !host.owns(callId: callId, sessionId: sessionId) {
+                    try await Task.sleep(for: .milliseconds(25))
+                }
+                try #require(host.owns(callId: callId, sessionId: sessionId))
+                try #require(host.answered(callId: callId, sessionId: sessionId))
+                let mount: () -> Void = {
+                    host.pageReady(eoa: eoa, emit: { payload, _ in
+                        let action = payload["action"] as? String
+                        if action == "voiceV4AcceptReady" { probe.notePageAccept() }
+                        if action == "incomingCallUnlockRequest" { probe.notePageUnlock() }
+                    })
+                }
+                try await body(host, probe, callId, mount)
+            }
+        }
+    }
+
+    /// The fixture's own relay rows (test-only synthetic nodes), read the way the fixture guardian reads them.
+    nonisolated private static func fixtureRelayTable() -> [BeamioVoiceV3.Relay] {
+        guard let url = Bundle(for: LateMountToken.self).url(forResource: "infra-node-table", withExtension: "json"),
+              let data = try? Data(contentsOf: url),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let rows = root["rows"] as? [[String: Any]] else { return [] }
+        return rows.compactMap { entry in
+            guard let row = entry["row"] as? [String: Any],
+                  let domain = row["PGPKey"] as? String, !domain.isEmpty,
+                  let ip = row["ip_addr"] as? String, !ip.isEmpty,
+                  let pgpB64 = row["PGP"] as? String,
+                  let pgpData = Data(base64Encoded: pgpB64),
+                  let armor = String(data: pgpData, encoding: .utf8),
+                  armor.contains("BEGIN PGP PUBLIC KEY BLOCK") else { return nil }
+            return BeamioVoiceV3.Relay(domain: domain, ip: ip, armor: armor)
+        }
+    }
+
+    nonisolated private static func lateMountIO(_ probe: LateMountProbe) -> VoiceV4RelayTransport.IO {
+        VoiceV4RelayTransport.IO(
+            routes: { done in done(Self.fixtureRelayTable()) },
+            listen: { _, body, onMessage, _, _ in
+                probe.noteListen(sid: body["sessionId"] as? String ?? "", onMessage: onMessage)
+            },
+            post: { _, _, done in done(true) })
+    }
+
+    @Test func lockedTrustNeverGoesUpNativelyAndThePageGetsTheUnlockInstead() async throws {
+        try await withLateMountCall(trust: .locked, mountBeforeReady: false) { _, probe, _, mount in
+            mount()
+            #expect(await Self.waitFor { probe.pageUnlockCount >= 1 })
+            try? await Task.sleep(for: .milliseconds(300))
+            #expect(probe.uplinkCount == 0)
+            #expect(probe.listenCount == 0)
+            #expect(probe.pageAcceptCount == 0)
+        }
+    }
 }
