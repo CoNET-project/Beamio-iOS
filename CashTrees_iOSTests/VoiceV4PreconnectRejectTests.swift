@@ -797,4 +797,99 @@ struct VoiceV4PreconnectRejectTests {
     private static func productSource(_ name: String) -> String {
         ProductSourceReader.read(name)
     }
+    // MARK: - H38 S2: local end on busy and kill-path rejects; cold-path gate; pre-media label
+
+    @Test func busyRejectMarksOnlyTheBusyCallLocallyEnded() async {
+        let key = Self.freshKey()
+        let first = String(repeating: "1", count: 16) + String(repeating: "f", count: 16)
+        let second = String(repeating: "2", count: 16) + String(repeating: "e", count: 16)
+        let rejects = RejectProbe()
+        await withPointer(Self.callee) {
+            await withRejectStandIns(rejects) {
+                let system = SystemProbe()
+                let host = VoiceV4HostCall(verification: VoiceV4FixtureGuardian.verification, system: Self.stubSystem(system), audio: Self.stubAudio())
+                host.retainIncoming(Self.signedOffer(callId: first, sessionId: Self.sessionId, key: key,
+                                                     to: Self.callee, createdAt: Self.nowMs()))
+                #expect(await Self.waitFor { system.count("report") == 1 })
+                // Negative control: the ringing call itself is not marked ended.
+                #expect(BeamioNativeVoiceSignaling.wasLocallyEnded(callId: first, sessionId: Self.sessionId, owner: Self.callee) == false)
+                host.retainIncoming(Self.signedOffer(callId: second, sessionId: Self.sessionId, key: key,
+                                                     to: Self.callee, createdAt: Self.nowMs()))
+                #expect(await Self.waitFor { rejects.postedCount(callId: second, reason: "busy") == 1 })
+                #expect(BeamioNativeVoiceSignaling.wasLocallyEnded(callId: second, sessionId: Self.sessionId, owner: Self.callee))
+                #expect(system.count("report") == 1)
+            }
+        }
+    }
+
+    @Test func killedProcessDeclineMarksTheCallLocallyEnded() async {
+        let key = Self.freshKey()
+        let callId = String(repeating: "3", count: 16) + String(repeating: "d", count: 16)
+        let rejects = RejectProbe()
+        await withPointer(Self.callee) {
+            await withRejectStandIns(rejects) {
+                let system = SystemProbe()
+                let host = VoiceV4HostCall(verification: VoiceV4FixtureGuardian.verification, system: Self.stubSystem(system), audio: Self.stubAudio())
+                let offer = Self.signedOffer(callId: callId, sessionId: Self.sessionId, key: key, to: Self.callee,
+                                             createdAt: Self.nowMs())
+                VoiceV4PreconnectRejectSender.registerKillPathDecline(callId: callId, sessionId: Self.sessionId,
+                                                                      endedBefore: false, nowMs: Self.nowMs())
+                host.receiveFetchedOffer(line: Self.envelopeLine(offer, key: key), armor: "stand-in",
+                                         callId: callId, sessionId: Self.sessionId, decryptEoa: Self.callee)
+                #expect(await Self.waitFor { rejects.postedCount(callId: callId, reason: "declined") == 1 })
+                #expect(BeamioNativeVoiceSignaling.wasLocallyEnded(callId: callId, sessionId: Self.sessionId, owner: Self.callee))
+                #expect(system.count("report") == 0)
+            }
+        }
+    }
+
+    @Test func coldNativeAcceptOpensOnlyForConfirmedNoPasscodeInTheBackgroundWithNoPage() {
+        typealias Gate = VoiceV4ColdNoPasscode
+        #expect(Gate.allowsColdNativeAccept(trust: .confirmedNoPasscode, pageMounted: false, appActive: false))
+        #expect(Gate.allowsColdNativeAccept(trust: .locked, pageMounted: false, appActive: false) == false)
+        #expect(Gate.allowsColdNativeAccept(trust: .unknown, pageMounted: false, appActive: false) == false)
+        #expect(Gate.allowsColdNativeAccept(trust: .confirmedNoPasscode, pageMounted: true, appActive: false) == false)
+        #expect(Gate.allowsColdNativeAccept(trust: .confirmedNoPasscode, pageMounted: false, appActive: true) == false)
+    }
+
+    @Test func coldPathStaysClosedWithoutAnUplinkAndWithAnyTrustOtherThanConfirmed() {
+        typealias Gate = VoiceV4ColdNoPasscode
+        let savedTrust = Gate.trust
+        let savedActive = Gate.appIsActive
+        let savedUplink = Gate.uplink
+        defer {
+            Gate.trust = savedTrust
+            Gate.appIsActive = savedActive
+            Gate.uplink = savedUplink
+        }
+        let eoa = Self.callee
+        // Production defaults: trust unknown and no uplink, so the path is closed.
+        #expect(Gate.coldPathOpen(eoa: eoa, pageMounted: false) == false)
+        Gate.appIsActive = { false }
+        Gate.trust = { _ in .confirmedNoPasscode }
+        // Confirmed trust in the background still needs a wired uplink.
+        #expect(Gate.coldPathOpen(eoa: eoa, pageMounted: false) == false)
+        Gate.uplink = { _ in }
+        #expect(Gate.coldPathOpen(eoa: eoa, pageMounted: false))
+        // Locked and unknown never open it, even with an uplink.
+        Gate.trust = { _ in .locked }
+        #expect(Gate.coldPathOpen(eoa: eoa, pageMounted: false) == false)
+        Gate.trust = { _ in .unknown }
+        #expect(Gate.coldPathOpen(eoa: eoa, pageMounted: false) == false)
+    }
+
+    @Test func answerBeforeMediaShowsThePendingLabelAndStartsNoTimer() {
+        let model = BeamioInCallScreenModel.shared
+        let id = String(repeating: "4", count: 16) + String(repeating: "c", count: 16)
+        model.begin(callId: id, sessionId: Self.sessionId, tag: "", address: Self.callee, awaitingMedia: true)
+        #expect(model.connected == false)
+        #expect(model.pendingLabel.isEmpty == false)
+        model.markConnected(callId: id)
+        #expect(model.connected)
+        model.end(callId: id)
+        // Negative control: without awaitingMedia the screen is connected at once, as before.
+        model.begin(callId: id, sessionId: Self.sessionId, tag: "", address: Self.callee)
+        #expect(model.connected)
+        model.end(callId: id)
+    }
 }

@@ -194,6 +194,8 @@ final class VoiceV4HostCall {
         var shown = false
         var unlocked = false
         var authorized = false
+        /// H38 §7.1/§7.2: this call's accept is sent natively with no page mounted (confirmedNoPasscode only).
+        var coldNative = false
         let authorization = Authorization()
         var unlockRequests = Set<Int>()
         var unlockInFlight: Int?
@@ -419,6 +421,7 @@ final class VoiceV4HostCall {
         // A decline made after the app was killed: reject the verified offer once and never ring it.
         if VoiceV4PreconnectRejectSender.takeKillPathDecline(callId: callId, sessionId: sessionId, nowMs: Self.now()) {
             VoiceV4PreconnectRejectSender.sendOnce(offer: offer, reason: "declined")
+            BeamioNativeVoiceSignaling.markLocallyEnded(callId: callId, sessionId: sessionId, owner: decryptEoa.lowercased())
             return
         }
         retainIncoming(offer)
@@ -449,6 +452,7 @@ final class VoiceV4HostCall {
         if otherCallLive {
             if mayAnswerBusy(next) {
                 VoiceV4PreconnectRejectSender.sendOnce(offer: offer, reason: "busy")
+                BeamioNativeVoiceSignaling.markLocallyEnded(callId: next.callId, sessionId: next.sessionId, owner: next.eoa)
             }
             return
         }
@@ -685,6 +689,9 @@ final class VoiceV4HostCall {
         call.started = true
         call.generation = generation
         admitFetchedOffer(call)
+        if VoiceV4ColdNoPasscode.coldPathOpen(eoa: call.eoa, pageMounted: emit != nil) {
+            return acceptColdWithoutPage(call, generation: generation)
+        }
         sendUnlock(call)
         // The page may mount after the system answer. Keep the same generation
         // and original deadline until the trusted page acknowledges the unlock.
@@ -697,9 +704,73 @@ final class VoiceV4HostCall {
         return true
     }
 
+    /// H38 §7.1/§7.2, the only exception to the page unlock: a CallKit answer from the background with no page
+    /// mounted, on an account whose trust record is confirmedNoPasscode. Same native authorize, relay pick and accept
+    /// signing as `resume`; the page unlock ack is replaced by the trust record. Locked or unknown never gets here.
+    /// Returns false (CallKit answer fails, nothing is sent) when authorization is refused.
+    private func acceptColdWithoutPage(_ call: Call, generation: String) -> Bool {
+        call.coldNative = true
+        guard BeamioPasscodeSession.shared.incomingCallAuthorizeAnswer(callId: call.callId) == .allow else {
+            VoiceV4SilentLog.point("cold_authorize_refused")
+            finish(call, cause: nil)
+            return false
+        }
+        call.authorized = true
+        if let expires = OfferV4Verifier.integer(call.offer["expiresAt"]) {
+            call.deadline = min(expires, Self.now() + 60_000)
+        }
+        let eoa = call.eoa
+        let deadline = call.deadline
+        let authorization = call.authorization
+        let valid = { [weak self, weak call] in
+            guard let self, let call else { return false }
+            return self.call === call && call.generation == generation && call.authorized &&
+                Self.current(eoa) && Self.now() < deadline
+        }
+        relayIO(eoa, call.peer).routes { [weak self, weak call] table in
+            DispatchQueue.main.async {
+                guard let self, let call, valid(),
+                      let relays = VoiceV4RelayRule.pickAcceptRelays(table, sdk: VoiceV4RelaySDKPin.production) else {
+                    VoiceV4SilentLog.point("cold_relays_unavailable")
+                    if let call, self?.call === call { self?.finish(call, cause: nil) }
+                    return
+                }
+                self.answerFactory.create(offer: call.offer, eoa: eoa, generation: generation, relays: relays,
+                    currentlyAuthorized: {
+                        authorization.isValid() && Self.current(eoa) && Self.now() < deadline
+                            && VoiceV4ColdNoPasscode.trust(eoa) == .confirmedNoPasscode
+                    }) { result in
+                    DispatchQueue.main.async {
+                        guard valid(), let identity = call.identity,
+                              let digest = BeamioVoiceV4.offerSignatureSHA256(call.offer),
+                              case .success(let accept) = result else {
+                            VoiceV4SilentLog.point("cold_accept_not_signed")
+                            if self.call === call { self.finish(call, cause: nil) }
+                            return
+                        }
+                        call.pendingAccept = identity.merging(["action": "voiceV4AcceptReady", "offerSigSha256": digest,
+                                                               "accept": accept]) { _, new in new }
+                        guard valid(), self.openTransport(for: call, accept: accept) else {
+                            VoiceV4SilentLog.point("cold_transport_not_opened")
+                            call.pendingAccept = nil
+                            if self.call === call { self.finish(call, cause: nil) }
+                            return
+                        }
+                    }
+                }
+            }
+        }
+        return true
+    }
+
     private func sendUnlock(_ call: Call) {
         guard call.role == .callee, call.started, !call.authorized, !call.unlocked,
               Self.current(call.eoa), let identity = call.identity else { return }
+        if emit == nil {
+            // H37-B: the unlock request has no page to reach; it is dropped here and the page's pageReady re-sends it.
+            VoiceV4SilentLog.point("unlock_dropped_no_page")
+            return
+        }
         let remaining = call.deadline - Self.now()
         guard remaining > 0 else { return }
         send(identity.merging(["action": "incomingCallUnlockRequest", "remainingMs": remaining,
@@ -878,6 +949,12 @@ final class VoiceV4HostCall {
                 guard let self, let call, self.call === call, let pending = call.pendingAccept else { return }
                 call.pendingAccept = nil
                 guard call.authorized, Self.current(call.eoa), Self.now() < call.deadline else { return }
+                if call.coldNative {
+                    // H38: a cold native accept goes up natively only; a late page never sends a second one.
+                    if let uplink = VoiceV4ColdNoPasscode.uplink { uplink(pending) }
+                    else { VoiceV4SilentLog.point("cold_uplink_unwired") }
+                    return
+                }
                 self.send(pending)
             }) { [weak self, weak call] event in
                 guard let self, let call, self.call === call else { return }
@@ -1209,6 +1286,10 @@ final class VoiceV4HostCall {
     private func finish(_ call: Call, cause: VoiceV4RuntimeSession.Terminal?, endSystem: Bool = true,
                         fulfill: (() -> Void)? = nil, outcome: String? = nil) {
         guard self.call === call else { return }
+        if !call.active {
+            // H37-B: a finish before the call connected. Fixed codes only: no account, key, address or content.
+            VoiceV4SilentLog.point(cause == nil ? "pre_connect_finish_no_cause" : "pre_connect_finish_with_cause")
+        }
         call.finished = true
         BeamioConetChatModule.voiceV4MarkEnded(callId: call.callId, sessionId: call.sessionId)
         self.call = nil
@@ -1282,5 +1363,42 @@ final class VoiceV4HostCall {
     private static func signerUsable(_ eoa: String) -> Bool {
         let state = BeamioPasscodeSession.shared.appState(eoa: eoa)
         return state == .noPasscode || state == .unlocked
+    }
+}
+
+/// Persisted passcode trust of one account (H38 §5, chat-sdk-ios 0.2.12). `unknown` covers missing, unreadable and
+/// untrusted records: none of them may be read as "no passcode".
+enum VoiceV4PasscodeTrust: Equatable {
+    case confirmedNoPasscode
+    case locked
+    case unknown
+}
+
+/// H38 §7.1/§7.2 cold native accept gate. The seams default to the closed state, so nothing changes until the SDK
+/// trust record (席1, IFACE-SDK.md) and the native accept uplink are wired in.
+enum VoiceV4ColdNoPasscode {
+    /// Production: the trust record of 0.2.12. Until it lands every account is `.unknown` (fail closed).
+    static var trust: (_ eoa: String) -> VoiceV4PasscodeTrust = { _ in .unknown }
+    /// Production: the application state at answer time. A CallKit answer from the background is not `.active`.
+    static var appIsActive: () -> Bool = { UIApplication.shared.applicationState == .active }
+    /// Production: the native encrypted uplink of voice_call_accept_v1. Nil until wired; with nil the cold path is closed.
+    static var uplink: (([String: Any]) -> Void)?
+
+    /// Pure decision of H38 §7.1: only confirmedNoPasscode, a background answer and no mounted page open the path.
+    static func allowsColdNativeAccept(trust: VoiceV4PasscodeTrust, pageMounted: Bool, appActive: Bool) -> Bool {
+        trust == .confirmedNoPasscode && !pageMounted && !appActive
+    }
+
+    /// The path is open only with an uplink wired and every condition met at answer time.
+    static func coldPathOpen(eoa: String, pageMounted: Bool) -> Bool {
+        guard uplink != nil else { return false }
+        return allowsColdNativeAccept(trust: trust(eoa), pageMounted: pageMounted, appActive: appIsActive())
+    }
+}
+
+/// Fixed-code silent-path logs (H37-B, D3). A code names a point only: no account, key, address, content or call id.
+enum VoiceV4SilentLog {
+    static func point(_ code: String) {
+        NSLog("[VoiceV4] silent point=%@", code)
     }
 }

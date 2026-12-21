@@ -5074,7 +5074,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 			let displayIdentity = VoiceV4HostCall.shared.callScreenIdentity(
 				callId: identity.callId, sessionId: identity.sessionId)
 			BeamioInCallScreenModel.shared.begin(callId: identity.callId, sessionId: identity.sessionId,
-				tag: displayIdentity.tag, address: displayIdentity.address)
+				tag: displayIdentity.tag, address: displayIdentity.address, awaitingMedia: true)
 			action.fulfill()
 			return
 		}
@@ -5152,7 +5152,8 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 				callId: identity.callId,
 				sessionId: identity.sessionId,
 				tag: tag,
-				address: address
+				address: address,
+				awaitingMedia: true
 			)
 		}
 		if Thread.isMainThread {

@@ -265,7 +265,8 @@ final class BeamioInCallScreenModel: ObservableObject {
 	/// screen only needs `presented`; the lock-screen answer wake below (scene
 	/// activation, own-URL open, timed retries, fsynced breadcrumbs) costs
 	/// hundreds of milliseconds on the main thread before the screen paints.
-	func begin(callId: String, sessionId: String, tag: String, address: String, foregroundDial: Bool = false) {
+	func begin(callId: String, sessionId: String, tag: String, address: String, foregroundDial: Bool = false,
+			   awaitingMedia: Bool = false) {
 		exitGeneration &+= 1
 		// A new call must not inherit the picture or the errors of the call that just left.
 		if exitDisplayPending { resetExitDisplayState() }
@@ -285,7 +286,8 @@ final class BeamioInCallScreenModel: ObservableObject {
 		}
 		if !sameLiveCall {
 			answeredAt = Date()
-			connected = true
+			// H38 D1: an answer before media is active shows the pending label and starts no timer; markConnected starts it.
+			connected = !awaitingMedia
 			muted = false
 			speakerOn = false
 			stopLocalVideo(emitBridge: false, sendControl: false)
