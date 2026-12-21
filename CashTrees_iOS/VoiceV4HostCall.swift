@@ -189,6 +189,8 @@ final class VoiceV4HostCall {
         var deadline: Int64
         var generation: String?
         var started = false
+        /// rx_first_audio is logged once per call.
+        var firstAudioLogged = false
         /// Set when CallKit's answer path (answered) started this call. Used to keep in-app audio activation off CallKit calls.
         var answeredByCallKit = false
         var shown = false
@@ -974,6 +976,13 @@ final class VoiceV4HostCall {
         return true
     }
 
+    /// One fixed point per call: the first audio frame that reached the ingest. Enumerated kind only.
+    private func noteFirstAudioFrame(_ call: Call, kind: String) {
+        guard !call.firstAudioLogged else { return }
+        call.firstAudioLogged = true
+        VoiceV4DiagLog.event("rx_first_audio", "kind=\(kind)")
+    }
+
     /// CallKit didActivate (true) or didDeactivate (false).
     func audioActive(_ active: Bool) {
         if active {
@@ -1023,10 +1032,12 @@ final class VoiceV4HostCall {
                 }
                 switch action {
                 case .opusIngest:
+                    noteFirstAudioFrame(call, kind: "opus")
                     // The BOPU audio time is the authenticated CVC2 header captureMs (never `sequence`).
                     call.opus?.ingest(payload, captureMs: captureMs, nowMs: VoiceV4OpusMediaBridge.monotonicMs())
                     audioReorder?.markNonAudio(sequence: sequence)
                 case .bpcmReorder:
+                    noteFirstAudioFrame(call, kind: "bpcm")
                     audioReorder?.accept(sequence: sequence, payload: payload)
                 case .heartbeat:
                     call.heartbeatsSeen += 1
@@ -1312,6 +1323,8 @@ final class VoiceV4HostCall {
         VoiceV4HostCall.setBV01Send(false)
         // advertiseEnabled is read only by the SDK caps gate (canAdvertise); it is cleared when the V4 call ends (r3c).
         BeamioVoiceBV01.advertiseEnabled = false
+        // Read before callEnded() clears the gate: CallKit may have activated the session before call.started.
+        let audioSessionWasActive = audioGate.sessionActive
         audio.stop()
         audioReorder?.close()
         audioReorder = nil
@@ -1320,7 +1333,9 @@ final class VoiceV4HostCall {
         system.closeSurface(call.callId)
         if endSystem { system.end(call.callId, call.sessionId) }
         fulfill?()
-        if call.started { system.deactivateAudio() }
+        if VoiceV4InAppAudioPolicy.shouldDeactivateSystemAudio(started: call.started, sessionActive: audioSessionWasActive) {
+            system.deactivateAudio()
+        }
         if VoiceV4InAppAudioPolicy.shouldReleaseOwnSession(appActivated: appActivatedSession) {
             appActivatedSession = false
             VoiceV4Audio.releaseOwnCallSession()

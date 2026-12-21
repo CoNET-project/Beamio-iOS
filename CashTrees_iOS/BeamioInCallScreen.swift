@@ -48,6 +48,9 @@ final class BeamioInCallScreenModel: ObservableObject {
 	@Published private(set) var answeredAt = Date()
 	/// False while an outgoing call is still ringing (dialer, before Accept).
 	@Published private(set) var connected = true
+	/// True when the screen was opened by the user's own dial (beginOutgoing / beginPrepared).
+	/// Gates the ringback: an incoming call (also one waiting for media) never plays it.
+	@Published private(set) var outgoingDial = false
 	@Published private(set) var muted = false
 	@Published private(set) var speakerOn = false
 	/// This party pressed FaceTime and is capturing/uplinking local video.
@@ -167,7 +170,7 @@ final class BeamioInCallScreenModel: ObservableObject {
 		let preparedTag = (live && self.callId.isEmpty
 			&& self.address.caseInsensitiveCompare(address) == .orderedSame) ? tag : ""
 		preparedId = ""
-		begin(callId: callId, sessionId: sessionId, tag: preparedTag, address: address, foregroundDial: true)
+		begin(callId: callId, sessionId: sessionId, tag: preparedTag, address: address, foregroundDial: true, outgoing: true)
 		if !sameLiveCall {
 			connected = false
 			peerWake = .waiting
@@ -186,7 +189,7 @@ final class BeamioInCallScreenModel: ObservableObject {
 			NSLog("[BeamioInCall] prepare skipped; a call is live")
 			return
 		}
-		begin(callId: "", sessionId: "", tag: "", address: address, foregroundDial: true)
+		begin(callId: "", sessionId: "", tag: "", address: address, foregroundDial: true, outgoing: true)
 		connected = false
 		peerWake = .waiting
 		prepareError = ""
@@ -266,7 +269,7 @@ final class BeamioInCallScreenModel: ObservableObject {
 	/// activation, own-URL open, timed retries, fsynced breadcrumbs) costs
 	/// hundreds of milliseconds on the main thread before the screen paints.
 	func begin(callId: String, sessionId: String, tag: String, address: String, foregroundDial: Bool = false,
-			   awaitingMedia: Bool = false) {
+			   awaitingMedia: Bool = false, outgoing: Bool = false) {
 		exitGeneration &+= 1
 		// A new call must not inherit the picture or the errors of the call that just left.
 		if exitDisplayPending { resetExitDisplayState() }
@@ -288,6 +291,7 @@ final class BeamioInCallScreenModel: ObservableObject {
 			answeredAt = Date()
 			// H38 D1: an answer before media is active shows the pending label and starts no timer; markConnected starts it.
 			connected = !awaitingMedia
+			outgoingDial = outgoing
 			muted = false
 			speakerOn = false
 			stopLocalVideo(emitBridge: false, sendControl: false)

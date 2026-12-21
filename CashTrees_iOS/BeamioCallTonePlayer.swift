@@ -51,9 +51,10 @@ final class BeamioCallTonePlayer {
 		let model = BeamioInCallScreenModel.shared
 		// @Published emits in willSet, so use the emitted values, not the model's.
 		// No receive(on:) hop: a stop must take effect at once.
-		model.$live.combineLatest(model.$connected)
-			.sink { [weak self] live, connected in
-				let dialing = live && !connected
+		model.$live.combineLatest(model.$connected, model.$outgoingDial)
+			.sink { [weak self] live, connected, outgoing in
+				// Ringback is for the user's own dial only; an incoming call waiting for media stays silent.
+				let dialing = live && !connected && outgoing
 				self?.screenDialing = dialing
 				if !dialing { self?.mediaStarted = false }
 				// Hang-up during the busy tone: stop it with the screen.
@@ -176,6 +177,9 @@ final class BeamioCallTonePlayer {
 			stopPlayer(reason: reason)
 		}
 	}
+
+	/// Test seam (read-only): true while the dialer ringback player is up.
+	var isRingbackPlaying: Bool { player != nil }
 
 	private func startPlayer(reason: String) {
 		if let player, player.isPlaying { return }

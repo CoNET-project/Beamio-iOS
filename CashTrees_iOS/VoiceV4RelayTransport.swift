@@ -263,6 +263,12 @@ final class VoiceV4RelayTransport {
     private let outgoing: [String]
     private var listeners: [String: Listen] = [:]
     private var listenAttempts: [String: Int] = [:]
+    /// Time of the last video frame (kind 1) on a video listen channel; nil until one arrives.
+    private var lastVideoFrameMs: Int64?
+    /// Edge latch for rx_silence_8s, re-armed when the peer is heard again.
+    private var silenceEdge = VoiceV4EdgeLatch()
+    /// ev_reopen is logged once per (channel, attempt) per call.
+    private var reopenLogged = VoiceV4OnceKeys()
     private var probing = Set<String>()
     private var destinations: [String: Relay] = [:]
     private var lastAudioRelay: Relay?
@@ -520,12 +526,31 @@ final class VoiceV4RelayTransport {
             onEvent(.terminal(.connectionLost))
             return
         }
-        guard session.needsListenRecovery(nowMs: now) else { return }
+        let silent = session.needsListenRecovery(nowMs: now)
+        if silenceEdge.rise(silent) { VoiceV4DiagLog.event("rx_silence_8s", "") }
+        guard silent else { return }
         for channel in incoming {
+            // An idle video listen is stale only while video frames arrived recently (see videoLiveWindowMs).
+            guard Self.staleReopenEligible(channel: channel, lastVideoFrameMs: lastVideoFrameMs, nowMs: now) else { continue }
             guard let entry = listeners[channel], entry.ready,
                   let last = entry.lastFrameMs, now - last >= 8_000 else { continue }
             closeAndReopen(channel, token: entry.token)
         }
+    }
+
+    /// Video listen channels are `eV` (callee) and `cV` (caller); voice channels end in lowercase `v`.
+    static func isVideoChannel(_ channel: String) -> Bool { channel.hasSuffix("V") }
+
+    /// A video frame counts as live video for this long after it arrives. Once it has passed, an idle video listen
+    /// is no longer eligible for the stale reopen (video off), so it cannot reopen or end a voice-only stage.
+    static let videoLiveWindowMs: Int64 = 30_000
+
+    /// Voice listens keep their stale reopen. A video listen is eligible only while an actual video frame arrived
+    /// within `videoLiveWindowMs`; before any video frame it is not eligible.
+    static func staleReopenEligible(channel: String, lastVideoFrameMs: Int64?, nowMs: Int64) -> Bool {
+        guard isVideoChannel(channel) else { return true }
+        guard let last = lastVideoFrameMs else { return false }
+        return nowMs - last < videoLiveWindowMs
     }
 
     private func openListen(_ channel: String) {
@@ -606,6 +631,9 @@ final class VoiceV4RelayTransport {
         // A channel with no handle at all ends it at once.
         let failed = listenAttempts[channel, default: 0] + 1
         listenAttempts[channel] = failed
+        if reopenLogged.first("\(channel)#\(failed)") {
+            VoiceV4DiagLog.event("ev_reopen", "channel=\(channel) attempt=\(failed)")
+        }
         guard let handle = listenHandle[channel], failed < 3 else {
             handleLost()
             return
@@ -677,6 +705,7 @@ final class VoiceV4RelayTransport {
             openProbesIfAllowed()
             announceActive()
         case .media(let channel, let kind, let sequence, let captureMs, let payload):
+            if kind == 1, Self.isVideoChannel(channel) { lastVideoFrameMs = now }
             if announcedActive {
                 bracketCapsHoleIfNeeded(channel: channel, kind: kind, sequence: sequence)
                 onEvent(.media(kind: kind, sequence: sequence, captureMs: captureMs, payload: payload))

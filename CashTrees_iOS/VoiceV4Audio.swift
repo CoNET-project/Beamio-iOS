@@ -50,6 +50,13 @@ enum VoiceV4InAppAudioPolicy {
     static func shouldReleaseOwnSession(appActivated: Bool) -> Bool {
         appActivated
     }
+
+    /// The system audio session is deactivated at hang-up when the call started, or when its
+    /// session was already active (CallKit didActivate before call.started). Idempotent: `BeamioVoipIncomingBootstrap.deactivateV4Audio`
+    /// returns early once the pre-call audio snapshot is cleared.
+    static func shouldDeactivateSystemAudio(started: Bool, sessionActive: Bool) -> Bool {
+        started || sessionActive
+    }
 }
 
 /// BPCM is shared with the PWA. CallKit owns AVAudioSession activation for the CallKit path.
