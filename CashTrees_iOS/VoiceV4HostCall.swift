@@ -1384,9 +1384,15 @@ enum VoiceV4PasscodeTrust: Equatable {
 /// H38 §7.1/§7.2 cold native accept gate. Production trust is the SDK's persisted standing (0.2.12); the uplink is the
 /// native accept sender below. Tests replace both seams.
 enum VoiceV4ColdNoPasscode {
-    /// Production: fail closed to `.unknown` until the chat-sdk-ios 0.2.12 pin is approved. The 0.2.11 formal pin has no
-    /// persisted-standing API, so the path stays closed in production. Replace with the 0.2.12 binding after the pin.
-    static var trust: (_ eoa: String) -> VoiceV4PasscodeTrust = { _ in .unknown }
+    /// Production: the 0.2.12 persisted standing of the account (H38 §5). Tests replace this seam.
+    static var trust: (_ eoa: String) -> VoiceV4PasscodeTrust = { eoa in
+        // chat-sdk-ios 0.2.12 persisted standing. Only confirmedNoPasscode passes; locked and unknown are refused.
+        switch BeamioPasscodeSession.shared.persistedStanding(eoa: eoa) {
+        case .confirmedNoPasscode: return .confirmedNoPasscode
+        case .locked: return .locked
+        case .unknown: return .unknown
+        }
+    }
     /// Production: the application state at answer time. A CallKit answer from the background is not `.active`.
     static var appIsActive: () -> Bool = { UIApplication.shared.applicationState == .active }
     /// Production: the native voice_call_accept_v1 uplink, once per call. Nil closes the path.

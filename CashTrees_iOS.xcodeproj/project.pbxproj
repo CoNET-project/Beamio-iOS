@@ -704,7 +704,7 @@
 /* Begin XCLocalSwiftPackageReference section */
 		D0CC00022FC2000010000002 /* XCLocalSwiftPackageReference "chat-sdk-ios" */ = {
 			isa = XCLocalSwiftPackageReference;
-			relativePath = "../../chat-sdk-ios/release-0211";
+			relativePath = "../../chat-sdk-ios/h38-passcode-0212";
 		};
 /* End XCLocalSwiftPackageReference section */
 /* Begin XCRemoteSwiftPackageReference section */

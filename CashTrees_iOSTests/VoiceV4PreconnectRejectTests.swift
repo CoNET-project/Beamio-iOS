@@ -1341,4 +1341,45 @@ struct VoiceV4PreconnectRejectTests {
             #expect(probe.pageAcceptCount == 0)
         }
     }
+
+    /// H38 r5 positive: a confirmed cold call with no page. The native accept goes up once when the listens are ready; the late page
+    /// mounts afterwards, and a repeated ready from the same listens posts nothing more (one valid accept in total).
+    @Test func confirmedColdCallPostsExactlyOneNativeAcceptAndTheLatePageAddsNone() async throws {
+        try await withLateMountCall(trust: .confirmedNoPasscode, mountBeforeReady: false) { _, probe, _, mount in
+            #expect(await Self.waitFor { probe.listenCount == 2 })
+            probe.fireReady()
+            #expect(await Self.waitFor { probe.uplinkCount == 1 })
+            mount()
+            probe.fireReady()
+            try? await Task.sleep(for: .milliseconds(300))
+            #expect(probe.uplinkCount == 1)
+            #expect(probe.pageAcceptCount == 0)
+        }
+    }
+
+    /// H38 r5 negative controls for the builder the cold path calls: a tampered offer and an expired offer are each refused as `invalidOffer`.
+    @Test func buildVerifiedAcceptRefusesATamperedOfferAsInvalidOffer() {
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        var offer = Self.lateMountOffer(to: VoiceV4FixtureGuardian.calleeEoa, nowMs: now,
+                                        callId: Self.lateMountHex32(), sessionId: Self.lateMountHex32(),
+                                        key: [UInt8](repeating: 0x11, count: 32))
+        offer["codec"] = "tampered"
+        let result = VoiceV4FixtureGuardian.verification.buildVerifiedAccept(offer, [:], [:],
+            VoiceV4FixtureGuardian.calleeEoa, String(repeating: "7", count: 32), { String(repeating: "7", count: 32) }, now, now)
+        var refused = false
+        if case .failure(.invalidOffer) = result { refused = true }
+        #expect(refused)
+    }
+
+    @Test func buildVerifiedAcceptRefusesAnExpiredOfferAsInvalidOffer() {
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        let offer = Self.lateMountOffer(to: VoiceV4FixtureGuardian.calleeEoa, nowMs: now - 300_000,
+                                        callId: Self.lateMountHex32(), sessionId: Self.lateMountHex32(),
+                                        key: [UInt8](repeating: 0x11, count: 32))
+        let result = VoiceV4FixtureGuardian.verification.buildVerifiedAccept(offer, [:], [:],
+            VoiceV4FixtureGuardian.calleeEoa, String(repeating: "7", count: 32), { String(repeating: "7", count: 32) }, now, now)
+        var refused = false
+        if case .failure(.invalidOffer) = result { refused = true }
+        #expect(refused)
+    }
 }

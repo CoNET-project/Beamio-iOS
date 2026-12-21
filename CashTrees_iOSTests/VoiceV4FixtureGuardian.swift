@@ -55,8 +55,16 @@ enum VoiceV4FixtureGuardian {
 
     private static func makeVerifier(_ watcher: BeamioGuardianNodeWatch) -> BeamioVoiceV4Verifier {
         BeamioVoiceV4Verifier(watcher: watcher,
+            // Fixture signer: the test key of each role, derived to its EOA (the wallet store key of `install`). The production verifier
+            // signs through the native broker; the host test target cannot reach the broker's gate (G2) without the private Session.
             sign: { message, expectedEoa in
-                try? BeamioConetChatSignBroker.requestEip191Sync(message: message, expectedEoa: expectedEoa).get()
+                let key: [UInt8]
+                switch expectedEoa.lowercased() {
+                case calleeEoa: key = [UInt8](repeating: 0x22, count: 32)
+                case callerEoa: key = [UInt8](repeating: 0x11, count: 32)
+                default: return nil
+                }
+                return BeamioNativeEthSigner.signEip191(privateKey: key, message: message)
             }, admitsAccept: { localEoa, offer in
                 BeamioCallerKeyJudge.admitsAccept(localEoa: localEoa, offer: offer)
             })
