@@ -2,11 +2,11 @@
   "status": "frozen",
   "not_frozen": false,
   "freeze_kind": "pm-delegated-freeze",
-  "version": "0.53.101",
-  "zip_name": "SilentPassUI-0.53.101.zip",
-  "zip_sha256": "f226ed9bff021fd9ff02b74df7ad1ba6961f10cb17f7f6d54ccd1528dce2a949",
-  "commit": "447580701d27dd39a03ccf8abe9658cab0fdd761",
-  "main_bundle": "static/js/main.5b3e020b.js",
+  "version": "0.53.102",
+  "zip_name": "SilentPassUI-0.53.102.zip",
+  "zip_sha256": "86ab8d961f148781a3c4b2e7ec7c82a51786e4b8579c2357de9f3a245e83a204",
+  "commit": "2c1dccda92c8008f7909b9ed0dc710afc2781baa",
+  "main_bundle": "static/js/main.9783b9dd.js",
   "file_count": 104,
   "void": [
     "9f8969d372ebf81907cd64e2d65c78f2c264ad9af4159b0a46b7b83d13844bc6",
@@ -49,6 +49,7 @@
     "447691a43aad5cf104932cfdb5e546360779179245a753a9e97b8b9d2f493a96",
     "54a7ce74f5e53fac537d8dbc97c1d71f7e4a92b11133995967387d34cb210a52",
     "987df79a315b9352e6c4644df48f9e2fe7efcf7b47568daefbb769a7a733b3cc",
-    "6c1616ff3741f2a468ed50f1d9c3616bc036e1c70b069c59fdfbf44620e179ec"
+    "6c1616ff3741f2a468ed50f1d9c3616bc036e1c70b069c59fdfbf44620e179ec",
+    "f226ed9bff021fd9ff02b74df7ad1ba6961f10cb17f7f6d54ccd1528dce2a949"
   ]
 }
