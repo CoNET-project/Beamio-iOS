@@ -980,4 +980,185 @@ struct VoiceV4PreconnectRejectTests {
         #expect(badFingerprint.encryptCount == 0)
         #expect(badFingerprint.postCount == 0)
     }
+    // MARK: - H38 r3: caller ringback stops only on a verified accept
+
+    nonisolated private final class RingStopProbe: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stops = 0
+        func bump() { lock.lock(); stops += 1; lock.unlock() }
+        var count: Int { lock.lock(); defer { lock.unlock() }; return stops }
+    }
+
+    /// The verifier's answer to the accept signature. `false` models a forged accept.
+    nonisolated private final class AcceptVerdict: @unchecked Sendable {
+        private let lock = NSLock()
+        private var valid = true
+        func set(_ value: Bool) { lock.lock(); valid = value; lock.unlock() }
+        var isValid: Bool { lock.lock(); defer { lock.unlock() }; return valid }
+    }
+
+    /// A fresh host with stand-in IO: no CallKit, no audio device, no relay network. Only the accept check is switchable.
+    nonisolated private static func ringStopHost(_ verdict: AcceptVerdict) -> VoiceV4HostCall {
+        let verification = VoiceV4VerificationDependency(
+            verifyOffer: { _, _, _ in true },
+            verifyAccept: { _, _, _, _ in verdict.isValid },
+            verifyReceivedAccept: { _, _, _, _, _, _, _ in true },
+            buildVerifiedAccept: { _, _, _, _, _, _, _, _ in .success([:]) },
+            verifyOfferFailureCode: { _, _, _ in nil })
+        let system = VoiceV4HostCall.SystemIO(
+            hasCall: { false }, isRinging: { _, _ in false }, report: { _, _, done in done(nil) },
+            start: { _, _, _ in }, connected: { _, _, _ in }, closeSurface: { _ in }, deactivateAudio: {},
+            end: { _, _ in }, legacyEnded: { _, _ in }, mediaReceived: { _, _ in })
+        let audio = VoiceV4HostCall.AudioIO(start: { _ in }, stop: {}, setMuted: { _ in }, play: { _ in })
+        return VoiceV4HostCall(verification: verification, system: system, audio: audio, relayIO: { _, _ in
+            VoiceV4RelayTransport.IO(routes: { $0([]) }, listen: { _, _, _, _, _ in }, post: { _, _, done in done(true) })
+        })
+    }
+
+    struct CallerRing {
+        let host: VoiceV4HostCall
+        let callId: String
+        let sessionId: String
+        let generation: String
+        let local: String
+        let peer: String
+        let now: Int64
+    }
+
+    /// Retains and starts one outgoing ring as the caller. The account pointer must already be the caller.
+    nonisolated private static func startedCallerRing(_ verdict: AcceptVerdict) -> CallerRing? {
+        let callId = String(repeating: "5", count: 16) + String(repeating: "a", count: 16)
+        let sessionId = String(repeating: "6", count: 16) + String(repeating: "b", count: 16)
+        let generation = String(repeating: "7", count: 16) + String(repeating: "c", count: 16)
+        let local = callee
+        let peer = "0x" + String(repeating: "d", count: 40)
+        guard let relay = BeamioVoiceV3.RelayNodes.all().first else { return nil }
+        let now = nowMs()
+        let offer: [String: Any] = [
+            "type": "voice_call_offer_v1", "proto": 4, "callId": callId, "sessionId": sessionId,
+            "from": local, "to": peer, "codec": "opus", "createdAt": now, "expiresAt": now + 120_000, "timestamp": now,
+            "cv": ["sid": String(repeating: "c", count: 32), "key": "a2V5LWN2", "relayArmor": relay.armor],
+            "cV": ["sid": String(repeating: "d", count: 32), "key": "a2V5LWNW", "relayArmor": relay.armor],
+        ]
+        let host = ringStopHost(verdict)
+        host.pageReady(eoa: local, emit: { _, _ in })
+        guard host.retainOutgoing(["generation": generation, "result": ["offer": offer]], reset: {}) else { return nil }
+        let payload: [String: Any] = [
+            "dialerProto": 4, "prepareId": "prepare-" + callId, "dialId": "dial-" + callId, "offer": offer,
+            "peerAddress": peer, "callId": callId, "sessionId": sessionId, "offerCreatedAt": now,
+        ]
+        guard host.startOutgoing(payload) else { return nil }
+        return CallerRing(host: host, callId: callId, sessionId: sessionId, generation: generation,
+                          local: local, peer: peer, now: now)
+    }
+
+    nonisolated private static func acceptBody(_ ring: CallerRing, callId: String? = nil, sessionId: String? = nil) -> [String: Any] {
+        [
+            "callId": callId ?? ring.callId, "sessionId": sessionId ?? ring.sessionId,
+            "eoa": ring.local, "generation": ring.generation,
+            "accept": [
+                "type": "voice_call_accept_v1", "proto": 4, "callId": ring.callId, "sessionId": ring.sessionId,
+                "from": ring.peer, "to": ring.local, "sig": "sig-stand-in",
+                "createdAt": ring.now, "expiresAt": ring.now + 120_000, "timestamp": ring.now,
+            ],
+        ]
+    }
+
+    /// Runs `body` with the caller account set, as the outgoing ring tests do.
+    private func asCaller(_ body: () -> Void) async {
+        await VoiceHostPointerGate.run {
+            let saved = BeamioNativeAccountPointer.get()
+            BeamioNativeAccountPointer.set(Self.callee)
+            BeamioNativeAccountPointer.acceptRun(Self.callee)
+            defer {
+                BeamioNativeAccountPointer.dropRun()
+                if saved.isEmpty { BeamioNativeAccountPointer.clear() } else { BeamioNativeAccountPointer.set(saved) }
+            }
+            body()
+        }
+    }
+
+    @Test func aVerifiedAcceptStopsTheCallerRingbackOnceAndAgainOnRepeat() async {
+        let probe = RingStopProbe()
+        let saved = VoiceV4HostCall.stopCallerRingback
+        VoiceV4HostCall.stopCallerRingback = { probe.bump() }
+        defer { VoiceV4HostCall.stopCallerRingback = saved }
+        await asCaller {
+            guard let ring = Self.startedCallerRing(AcceptVerdict()) else {
+                Issue.record("the caller ring could not be started on the stand-in host")
+                return
+            }
+            #expect(ring.host.accept(Self.acceptBody(ring)))
+            #expect(probe.count == 1)
+            #expect(ring.host.accept(Self.acceptBody(ring)))
+            #expect(probe.count == 1)
+        }
+    }
+
+    @Test func aForgedAcceptDoesNotStopTheCallerRingback() async {
+        let probe = RingStopProbe()
+        let saved = VoiceV4HostCall.stopCallerRingback
+        VoiceV4HostCall.stopCallerRingback = { probe.bump() }
+        defer { VoiceV4HostCall.stopCallerRingback = saved }
+        await asCaller {
+            let verdict = AcceptVerdict()
+            guard let ring = Self.startedCallerRing(verdict) else {
+                Issue.record("the caller ring could not be started on the stand-in host")
+                return
+            }
+            verdict.set(false)
+            #expect(ring.host.accept(Self.acceptBody(ring)) == false)
+            #expect(probe.count == 0)
+        }
+    }
+
+    @Test func aCrossCallAcceptDoesNotStopTheCallerRingback() async {
+        let probe = RingStopProbe()
+        let saved = VoiceV4HostCall.stopCallerRingback
+        VoiceV4HostCall.stopCallerRingback = { probe.bump() }
+        defer { VoiceV4HostCall.stopCallerRingback = saved }
+        await asCaller {
+            guard let ring = Self.startedCallerRing(AcceptVerdict()) else {
+                Issue.record("the caller ring could not be started on the stand-in host")
+                return
+            }
+            let otherCall = String(repeating: "e", count: 16) + String(repeating: "f", count: 16)
+            #expect(ring.host.accept(Self.acceptBody(ring, callId: otherCall)) == false)
+            let otherSession = String(repeating: "9", count: 16) + String(repeating: "0", count: 16)
+            #expect(ring.host.accept(Self.acceptBody(ring, sessionId: otherSession)) == false)
+            #expect(probe.count == 0)
+        }
+    }
+
+    @Test func withConfirmedTrustTheColdUplinkPostsExactlyOneAcceptForNativeAndLatePage() async {
+        typealias Gate = VoiceV4ColdNoPasscode
+        let savedTrust = Gate.trust
+        let savedActive = Gate.appIsActive
+        let savedUplink = Gate.uplink
+        defer {
+            Gate.trust = savedTrust
+            Gate.appIsActive = savedActive
+            Gate.uplink = savedUplink
+        }
+        let probe = UplinkProbe()
+        let uplink = VoiceV4ColdAcceptUplink(dependencies: uplinkDependencies(probe))
+        Gate.trust = { _ in .confirmedNoPasscode }
+        Gate.appIsActive = { false }
+        Gate.uplink = { offer, pending in
+            guard let accept = pending["accept"] as? [String: Any] else { return }
+            uplink.send(offer: offer, accept: accept)
+        }
+        #expect(Gate.coldPathOpen(eoa: Self.callee, pageMounted: false))
+        // Native cold accept, then the late page mounts and tries to send the same accept again.
+        let callId = String(repeating: "1", count: 16) + String(repeating: "2", count: 16)
+        let sessionId = String(repeating: "3", count: 16) + String(repeating: "4", count: 16)
+        let offer = Self.uplinkOffer(callId: callId, sessionId: sessionId)
+        let accept = Self.uplinkAccept(callId: callId, sessionId: sessionId)
+        Gate.uplink?(offer, ["accept": accept])
+        uplink.send(offer: offer, accept: accept)
+        #expect(await Self.waitFor { probe.postCount == 1 })
+        try? await Task.sleep(for: .milliseconds(200))
+        #expect(probe.postCount == 1)
+        #expect(probe.encryptCount == 1)
+    }
 }
