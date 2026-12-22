@@ -5196,7 +5196,10 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 		if let identity = callIds[action.callUUID], !identity.isOutgoing,
 		   VoiceV4HostCall.mayAwaitColdOffer(callId: identity.callId, sessionId: identity.sessionId),
 		   BeamioNativeVoiceSignaling.cachedOffer(callId: identity.callId, sessionId: identity.sessionId)?.answerable != true {
+			// The user answered: the call counts as answered while the host has not taken it, so a non-pass verdict does not end it silently.
+			answeredCallUUIDs.insert(action.callUUID)
 			if Date() >= waitUntil {
+				answeredCallUUIDs.remove(action.callUUID)
 				BeamioNativeVoiceSignaling.markStrictEnded(callId: identity.callId, sessionId: identity.sessionId)
 				action.fail()
 				endV4(callId: identity.callId, sessionId: identity.sessionId)
@@ -5979,7 +5982,6 @@ final class BeamioVoipIncomingBootstrap: NSObject, PKPushRegistryDelegate {
 			DispatchQueue.main.async { completion?(BeamioCallKeyVerdictClose.nonPassError) }
 			return
 		}
-		BeamioCallKeyVerdictClose.noteReportAttempt(callId: callId, sessionId: sessionId)
 		_ = requiresCallKit
 		_ = identityWarning
 		dismissGlassIncomingIfPresent()

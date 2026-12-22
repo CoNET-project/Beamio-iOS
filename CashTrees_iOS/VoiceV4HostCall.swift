@@ -538,6 +538,8 @@ final class VoiceV4HostCall {
                     return
                 }
                 if code != nil { return } // other verify failures stay silent (no ring)
+                // L1: the verdict is read again after the verification, before anything rings.
+                if BeamioCallKeyVerdictClose.isNonPassNow(callId: callId, sessionId: sessionId) { return }
                 guard self.mayRing(next), !self.system.hasCall() else { return }
                 self.admitRinging(next, offer: offer, alreadyRinging: false)
             }
@@ -787,7 +789,7 @@ final class VoiceV4HostCall {
                 guard let self, let call, valid(),
                       let relays = VoiceV4RelayRule.pickAcceptRelays(table, sdk: VoiceV4RelaySDKPin.production) else {
                     VoiceV4SilentLog.point("cold_relays_unavailable")
-                    if let call, self?.call === call { self?.finish(call, cause: nil) }
+                    if let call, self?.call === call { self?.finish(call, cause: .connectionLost) }
                     return
                 }
                 self.answerFactory.create(offer: call.offer, eoa: eoa, generation: generation, relays: relays,
@@ -800,7 +802,7 @@ final class VoiceV4HostCall {
                               let digest = BeamioVoiceV4.offerSignatureSHA256(call.offer),
                               case .success(let accept) = result else {
                             VoiceV4SilentLog.point("cold_accept_not_signed")
-                            if self.call === call { self.finish(call, cause: nil) }
+                            if self.call === call { self.finish(call, cause: .connectionLost) }
                             return
                         }
                         call.pendingAccept = identity.merging(["action": "voiceV4AcceptReady", "offerSigSha256": digest,
@@ -808,7 +810,7 @@ final class VoiceV4HostCall {
                         guard valid(), self.openTransport(for: call, accept: accept) else {
                             VoiceV4SilentLog.point("cold_transport_not_opened")
                             call.pendingAccept = nil
-                            if self.call === call { self.finish(call, cause: nil) }
+                            if self.call === call { self.finish(call, cause: .connectionLost) }
                             return
                         }
                     }

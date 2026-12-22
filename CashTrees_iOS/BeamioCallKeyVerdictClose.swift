@@ -29,9 +29,6 @@ enum BeamioCallKeyVerdictClose {
 	/// Calls whose current verdict is non-pass. A passing verdict clears the mark. Read by the listen path and the report entry.
 	private static var nonPass: Set<String> = []
 	private static var nonPassOrder: [String] = []
-	/// CallKit report attempts per call, counted where a report is actually made. Observation only; no decision reads it.
-	private static var reportAttemptCounts: [String: Int] = [:]
-	private static var reportAttemptOrder: [String] = []
 
 	/// Whether a verdict closes the ringing call.
 	static func closes(verdict: String) -> Bool {
@@ -156,27 +153,6 @@ enum BeamioCallKeyVerdictClose {
 		return nonPass.contains("\(callId)|\(sessionId)")
 	}
 
-	/// Counts one CallKit report made for this call.
-	static func noteReportAttempt(callId: String, sessionId: String) {
-		let key = "\(callId)|\(sessionId)"
-		lock.lock()
-		defer { lock.unlock() }
-		if reportAttemptCounts[key] == nil {
-			reportAttemptOrder.append(key)
-			if reportAttemptOrder.count > rememberLimit {
-				reportAttemptCounts.removeValue(forKey: reportAttemptOrder.removeFirst())
-			}
-		}
-		reportAttemptCounts[key, default: 0] += 1
-	}
-
-	/// How many CallKit reports were made for this call.
-	static func reportAttempts(callId: String, sessionId: String) -> Int {
-		lock.lock()
-		defer { lock.unlock() }
-		return reportAttemptCounts["\(callId)|\(sessionId)"] ?? 0
-	}
-
 	private static func markNonPass(_ key: String) {
 		lock.lock()
 		defer { lock.unlock() }
@@ -188,11 +164,14 @@ enum BeamioCallKeyVerdictClose {
 		}
 	}
 
+	/// A passing verdict: clears the non-pass mark, the kept verdict and the handled mark, so a later non-pass closes the call again (L2).
 	private static func clearNonPass(callId: String, sessionId: String) {
 		let key = "\(callId)|\(sessionId)"
 		lock.lock()
 		nonPass.remove(key)
 		nonPassOrder.removeAll { $0 == key }
+		remembered.remove(key)
+		rememberedOrder.removeAll { $0 == key }
 		lock.unlock()
 		forgetPendingVerdict(callId: callId, sessionId: sessionId)
 	}
