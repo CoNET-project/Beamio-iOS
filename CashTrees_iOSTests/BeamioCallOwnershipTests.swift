@@ -237,13 +237,21 @@ struct BeamioCallOwnershipTests {
         await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
         manager.requestMuted(callId: callId, sessionId: callId, muted: false)
         let uuid = try #require(phone.mutedUUIDs.first)
-        defer { manager.end(callId: callId, sessionId: callId) }
         #expect(BeamioCallUUID.hasPrefix(uuid))
 
         phone.calls = [ListedCall(uuid: uuid, hasConnected: false)]
         _ = manager.isBusyExcluding(callId: "", sessionId: "") // first look at a non-empty list
         _ = manager.clearGhostStickyBlockingNewReport(reason: "ringing", incomingCallId: callId, incomingSessionId: callId)
         #expect(phone.endedUUIDs.isEmpty)
+
+        // The report is real. It is ended only once the system lists it, and the case waits until it is gone, so no
+        // ringing call is left for later cases.
+        let system = CXCallObserver()
+        func listedLive() -> Bool { system.calls.contains { $0.uuid == uuid && !$0.hasEnded } }
+        for _ in 0..<200 where !listedLive() { try await Task.sleep(for: .milliseconds(10)) }
+        manager.end(callId: callId, sessionId: callId)
+        for _ in 0..<500 where listedLive() { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(!listedLive())
     }
 
     /// The foreground handler lives in a view, so its branch is checked in the source.
