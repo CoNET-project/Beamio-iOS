@@ -26,6 +26,12 @@ enum BeamioCallKeyVerdictClose {
 	/// Calls whose CallKit report succeeded, oldest first. Capped like `remembered`.
 	private static var reportedOrder: [String] = []
 	private static var reported: Set<String> = []
+	/// Calls whose current verdict is non-pass. A passing verdict clears the mark. Read by the listen path and the report entry.
+	private static var nonPass: Set<String> = []
+	private static var nonPassOrder: [String] = []
+	/// CallKit report attempts per call, counted where a report is actually made. Observation only; no decision reads it.
+	private static var reportAttemptCounts: [String: Int] = [:]
+	private static var reportAttemptOrder: [String] = []
 
 	/// Whether a verdict closes the ringing call.
 	static func closes(verdict: String) -> Bool {
@@ -127,4 +133,68 @@ enum BeamioCallKeyVerdictClose {
 		}
 		return true
 	}
+
+	/// The error a non-pass call gets when a non-PushKit caller asks to report it. The call is not reported.
+	static let nonPassError = NSError(domain: "BeamioCallKeyVerdict", code: 1,
+	                                  userInfo: [NSLocalizedDescriptionKey: "non_pass_verdict"])
+
+	/// Records one announced verdict. A non-pass verdict marks the call non-pass and closes it once CallKit holds it.
+	/// A passing verdict clears the non-pass mark and drops a kept verdict of that call, so the call may ring again.
+	static func observe(callId: String, sessionId: String, verdict: String) {
+		guard closes(verdict: verdict) else {
+			clearNonPass(callId: callId, sessionId: sessionId)
+			return
+		}
+		markNonPass("\(callId)|\(sessionId)")
+		handle(callId: callId, sessionId: sessionId, verdict: verdict)
+	}
+
+	/// Whether the current verdict of this call is non-pass. Read-only.
+	static func isNonPassNow(callId: String, sessionId: String) -> Bool {
+		lock.lock()
+		defer { lock.unlock() }
+		return nonPass.contains("\(callId)|\(sessionId)")
+	}
+
+	/// Counts one CallKit report made for this call.
+	static func noteReportAttempt(callId: String, sessionId: String) {
+		let key = "\(callId)|\(sessionId)"
+		lock.lock()
+		defer { lock.unlock() }
+		if reportAttemptCounts[key] == nil {
+			reportAttemptOrder.append(key)
+			if reportAttemptOrder.count > rememberLimit {
+				reportAttemptCounts.removeValue(forKey: reportAttemptOrder.removeFirst())
+			}
+		}
+		reportAttemptCounts[key, default: 0] += 1
+	}
+
+	/// How many CallKit reports were made for this call.
+	static func reportAttempts(callId: String, sessionId: String) -> Int {
+		lock.lock()
+		defer { lock.unlock() }
+		return reportAttemptCounts["\(callId)|\(sessionId)"] ?? 0
+	}
+
+	private static func markNonPass(_ key: String) {
+		lock.lock()
+		defer { lock.unlock() }
+		guard !nonPass.contains(key) else { return }
+		nonPass.insert(key)
+		nonPassOrder.append(key)
+		if nonPassOrder.count > rememberLimit {
+			nonPass.remove(nonPassOrder.removeFirst())
+		}
+	}
+
+	private static func clearNonPass(callId: String, sessionId: String) {
+		let key = "\(callId)|\(sessionId)"
+		lock.lock()
+		nonPass.remove(key)
+		nonPassOrder.removeAll { $0 == key }
+		lock.unlock()
+		forgetPendingVerdict(callId: callId, sessionId: sessionId)
+	}
+
 }

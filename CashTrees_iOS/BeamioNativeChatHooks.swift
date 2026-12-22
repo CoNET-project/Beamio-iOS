@@ -48,7 +48,7 @@ enum BeamioNativeChatHooks {
 		// background queue (no-account cold start), so the close runs on the main queue.
 		BeamioConetChatModule.callKeyVerdictObserver = { callId, sessionId, _, verdict in
 			DispatchQueue.main.async {
-				BeamioCallKeyVerdictClose.handle(callId: callId, sessionId: sessionId, verdict: verdict)
+				BeamioCallKeyVerdictClose.observe(callId: callId, sessionId: sessionId, verdict: verdict)
 			}
 		}
 		// v72 (1): fail closed. Peer call control from the SDK drives nothing until the SDK confirms it delivers only verified signals.

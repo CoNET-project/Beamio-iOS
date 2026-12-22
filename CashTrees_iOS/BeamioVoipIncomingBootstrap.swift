@@ -5974,6 +5974,12 @@ final class BeamioVoipIncomingBootstrap: NSObject, PKPushRegistryDelegate {
 		mustReportForPushKit: Bool = false,
 		completion: ((Error?) -> Void)? = nil
 	) {
+		// A non-PushKit report of a call whose current verdict is non-pass is not made. PushKit reports first and then closes.
+		if !mustReportForPushKit, BeamioCallKeyVerdictClose.isNonPassNow(callId: callId, sessionId: sessionId) {
+			DispatchQueue.main.async { completion?(BeamioCallKeyVerdictClose.nonPassError) }
+			return
+		}
+		BeamioCallKeyVerdictClose.noteReportAttempt(callId: callId, sessionId: sessionId)
 		_ = requiresCallKit
 		_ = identityWarning
 		dismissGlassIncomingIfPresent()

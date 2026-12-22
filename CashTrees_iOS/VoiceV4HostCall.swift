@@ -509,6 +509,8 @@ final class VoiceV4HostCall {
             }
             return
         }
+        // A call whose current verdict is non-pass is not rung or reported from the listen path. A later pass clears the mark.
+        if !alreadyRinging, BeamioCallKeyVerdictClose.isNonPassNow(callId: next.callId, sessionId: next.sessionId) { return }
         guard mayRing(next) else { return }
         guard alreadyRinging || !system.hasCall() else { return }
         // Already on CallKit (e.g. PushKit reported): keep local ownership without re-checking relays here.
