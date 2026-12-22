@@ -62,12 +62,14 @@ enum VoiceV4InAppAudioPolicy {
 /// Cuts captured PCM into send packets. No audio hardware: the clock and the wake-up are injected.
 ///
 /// BPCM keeps 160 ms packets, sent as soon as they are full. While Opus is active each packet is one 60 ms frame and
-/// frames leave at least one interval apart, so a capture callback that carries several frames does not send them
+/// frames leave one interval apart, so a capture callback that carries several frames does not send them
 /// as a burst. Samples that do not fill a packet stay for the next one, also across a BPCM/Opus switch.
 final class VoiceV4CaptureFramer {
     static let bpcmPacketBytes = 5_120
     static let opusFrameBytes = 1_920
     static let opusIntervalMs: UInt64 = 60
+    /// Spacing while frames are piling up: at the frame length itself a backlog would never drain.
+    static let opusCatchUpMs: UInt64 = 40
     /// More whole frames than this waiting are sent at once, so the added delay stays bounded.
     static let maxPendingOpusFrames = 3
 
@@ -123,7 +125,9 @@ final class VoiceV4CaptureFramer {
                 if now >= dueMs {
                     // A late timer does not add up; a frame that arrived late starts a new schedule.
                     let onSchedule = holding && now - dueMs < Self.opusIntervalMs
-                    dueMs = (onSchedule ? dueMs : now) + Self.opusIntervalMs
+                    // Two more whole frames wait behind this one: close the gap a late spell left.
+                    let interval = buffered.count >= 3 * size ? Self.opusCatchUpMs : Self.opusIntervalMs
+                    dueMs = (onSchedule ? dueMs : now) + interval
                 } else if buffered.count <= Self.maxPendingOpusFrames * size {
                     holding = true
                     bookWake(after: Int(dueMs - now))
