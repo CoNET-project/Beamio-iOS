@@ -104,6 +104,26 @@ struct H46KeyVerdictCloseAfterReportTests {
         BeamioCallKeyVerdictClose.observe(callId: callId, sessionId: callId, verdict: "deny_mismatch")
         let error = await reportKit(callId: callId)
         try #require(error == nil)
-        #expect(BeamioCallKeyVerdictClose.reportAttempts(callId: callId, sessionId: callId) == 1)
+        #expect(BeamioCallKeyVerdictClose.isReportedNow(callId: callId, sessionId: callId),
+                "a PushKit report with a non-pass verdict did not succeed")
+    }
+}
+
+/// H46-B2 (rework L2): a pass verdict clears the handled mark, so a later non-pass verdict closes the call again.
+/// Red on the code before the L2 fix: the handled mark survived the pass and the later close was refused.
+@Suite(.serialized)
+struct H46VerdictPassClearsHandledMarkTests {
+    @Test func laterNonPassAfterPassClosesTheCallAgain() {
+        let callId = "h46l2" + String(UUID().uuidString.prefix(8)).lowercased()
+        var ends = 0
+        let end: BeamioCallKeyVerdictClose.End = { _, _ in
+            ends += 1
+            return true
+        }
+        #expect(BeamioCallKeyVerdictClose.handle(callId: callId, sessionId: callId, verdict: "unconfirmed", end: end))
+        BeamioCallKeyVerdictClose.observe(callId: callId, sessionId: callId, verdict: "pass_same")
+        #expect(BeamioCallKeyVerdictClose.handle(callId: callId, sessionId: callId, verdict: "deny_mismatch", end: end),
+                "a non-pass verdict after a pass did not close the call again")
+        #expect(ends == 2)
     }
 }

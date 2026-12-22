@@ -426,6 +426,9 @@ struct VoiceV4ColdRingTests {
 
     /// H46-B2: a call whose current verdict is non-pass must not be reported from the listen path. Counted over a 5 s
     /// window (the CallKit report takes about 2 s on the simulator). Red on the code as it was at e8af05c6 (count 1).
+    /// H46-B2 (rework): a non-pass call the listen path sees is not taken by the host, not reported to CallKit, and not
+    /// marked ended. Once the verdict is pass, the same offer rings. Observed through the host and the ended marks;
+    /// no counter is read from product code.
     @Test func nonPassJudgedCallIsNotReportedFromTheListenPath() async {
         await withPointer(Self.callee) {
             Self.clearPersistedVoiceState()
@@ -447,9 +450,19 @@ struct VoiceV4ColdRingTests {
                 }
                 try? await Task.sleep(for: .milliseconds(50))
             }
-            #expect(BeamioCallKeyVerdictClose.reportAttempts(callId: callId, sessionId: sid) == 0,
+            #expect(!BeamioCallKeyVerdictClose.isReportedNow(callId: callId, sessionId: sid),
                     "a call whose verdict is non-pass was reported to CallKit from the listen path")
-            #expect(!host.owns(callId: callId, sessionId: sid))
+            #expect(!host.owns(callId: callId, sessionId: sid),
+                    "the host took a call whose verdict is non-pass")
+            #expect(!VoiceV4HostCall.hasEnded(callId: callId, sessionId: sid),
+                    "the listen path marked a non-pass call as ended")
+            #expect(!BeamioNativeVoiceSignaling.wasStrictEnded(callId: callId, sessionId: sid),
+                    "the listen path strict-ended a non-pass call")
+            BeamioCallKeyVerdictClose.observe(callId: callId, sessionId: sid, verdict: "pass_same")
+            Self.deliverNow(offer, key: key)
+            #expect(await Self.waitForRing(callId: callId, sessionId: sid, seconds: 8),
+                    "the same offer did not ring after its verdict became pass")
+            await Self.endRing(callId, sessionId: sid)
         }
     }
 
@@ -472,7 +485,8 @@ struct VoiceV4ColdRingTests {
             Self.deliverNow(offer, key: key)
             #expect(await Self.waitForRing(callId: callId, sessionId: sid, seconds: 8),
                     "a call that passed after an unconfirmed verdict did not ring")
-            #expect(BeamioCallKeyVerdictClose.reportAttempts(callId: callId, sessionId: sid) == 1)
+            #expect(BeamioCallKeyVerdictClose.isReportedNow(callId: callId, sessionId: sid),
+                    "a passed call was not reported to CallKit")
             await Self.endRing(callId, sessionId: sid)
         }
     }
