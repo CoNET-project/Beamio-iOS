@@ -127,3 +127,93 @@ struct H46VerdictPassClearsHandledMarkTests {
         #expect(ends == 2)
     }
 }
+
+/// H46-B2 (rework): the accept wait for the first verdict, driven by an injected clock. The product constants and
+/// helpers are used directly, so a changed deadline or a dropped refusal shows up here.
+@Suite(.serialized)
+struct H46AcceptVerdictWaitTests {
+    /// Fake time in ms: `sleep` advances it; the verdict appears once the clock reaches `verdictAt`.
+    private final class FakeClock {
+        var t: Int64 = 0
+        var verdictAt: Int64?
+        var verdict: String?
+        var cancelAt: Int64?
+
+        func now() -> Int64 { t }
+        func sleep(_ ms: Int64) { t += ms }
+        func latest() -> String? {
+            guard let at = verdictAt, t >= at else { return nil }
+            return verdict
+        }
+        func alive() -> Bool {
+            guard let at = cancelAt else { return true }
+            return t < at
+        }
+        func run() -> VoiceV4AcceptVerdictWait.Outcome {
+            VoiceV4AcceptVerdictWait.run(timeoutMs: VoiceV4AcceptVerdictWait.defaultTimeoutMs,
+                                         now: { self.now() }, sleep: { self.sleep($0) },
+                                         latest: { self.latest() }, alive: { self.alive() })
+        }
+    }
+
+    private func refuses(_ outcome: VoiceV4AcceptVerdictWait.Outcome) -> Bool {
+        VoiceV4AcceptVerdictWait.refusesCreate(outcome, closes: BeamioCallKeyVerdictClose.closes(verdict:))
+    }
+
+    @Test func deadlineIsEightSeconds() {
+        #expect(VoiceV4AcceptVerdictWait.defaultTimeoutMs == 8_000)
+    }
+
+    @Test func passAt7500msEndsTheWaitAndGoesOn() {
+        let c = FakeClock()
+        c.verdictAt = 7_500
+        c.verdict = "pass_same"
+        #expect(c.run() == .verdict("pass_same"))
+        #expect(c.t == 7_500)
+        #expect(!refuses(.verdict("pass_same")))
+    }
+
+    @Test func unconfirmedEndsTheWaitAtOnceAndGoesOn() {
+        let c = FakeClock()
+        c.verdictAt = 200
+        c.verdict = "unconfirmed"
+        #expect(c.run() == .verdict("unconfirmed"))
+        #expect(c.t == 200)
+        #expect(!refuses(.verdict("unconfirmed")), "an unconfirmed verdict must go on to the SDK recheck")
+    }
+
+    @Test func denyEndsTheWaitAndRefusesTheAccept() {
+        let c = FakeClock()
+        c.verdictAt = 1_000
+        c.verdict = "deny_mismatch"
+        #expect(c.run() == .verdict("deny_mismatch"))
+        #expect(c.t == 1_000)
+        #expect(refuses(.verdict("deny_mismatch")))
+    }
+
+    @Test func hangUpDuringTheWaitStopsWithoutCreating() {
+        let c = FakeClock()
+        c.cancelAt = 1_000
+        #expect(c.run() == .cancelled)
+        #expect(c.t == 1_000)
+        #expect(refuses(.cancelled))
+    }
+
+    @Test func noVerdictForEightSecondsThenGoesOn() {
+        let c = FakeClock()
+        #expect(c.run() == .timedOut)
+        #expect(c.t == 8_000)
+        #expect(!refuses(.timedOut))
+    }
+
+    @Test func aResultOfACallHungUpOrChangedIsDiscarded() {
+        #expect(VoiceV4AcceptResultGate.admits(sameCall: true, alive: true, nonPass: false))
+        #expect(!VoiceV4AcceptResultGate.admits(sameCall: true, alive: false, nonPass: false),
+                "a hung-up call must not use a created accept")
+        #expect(!VoiceV4AcceptResultGate.admits(sameCall: false, alive: true, nonPass: false),
+                "a result for another call must not be used")
+        #expect(!VoiceV4AcceptResultGate.admits(sameCall: true, alive: true, nonPass: true),
+                "a non-pass verdict that arrived during createAccept must drop the result")
+    }
+}
+
