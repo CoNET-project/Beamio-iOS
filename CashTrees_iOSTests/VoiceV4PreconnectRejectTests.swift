@@ -1475,7 +1475,7 @@ struct VoiceV4PreconnectRejectTests {
     }
 
     nonisolated private static func lateMountIO(_ probe: LateMountProbe) -> VoiceV4RelayTransport.IO {
-        var io = VoiceV4RelayTransport.IO(
+        VoiceV4RelayTransport.IO(
             routes: { done in
                 probe.noteLookup()
                 done(Self.fixtureRelayTable())
@@ -1483,14 +1483,13 @@ struct VoiceV4PreconnectRejectTests {
             listen: { _, body, onMessage, onClose, _ in
                 probe.noteListen(sid: body["sessionId"] as? String ?? "", onMessage: onMessage, onClose: onClose)
             },
-            post: { _, _, done in done(true) })
-        io.sendPeerEnd = { callId, sessionId, _, _ in probe.notePeerEnd(callId, sessionId) }
-        return io
+            post: { _, _, done in done(true) },
+            sendPeerEnd: { callId, sessionId, _, _ in probe.notePeerEnd(callId, sessionId) })
     }
 
     /// The caller's signed voice_channel_ready_v3 on the callee's channel `name`, sealed with that channel's keys from
     /// the native accept. Same construction as VoiceV4RelayAnnounceTests.readyEvent; the caller key is 0x11 here.
-    nonisolated private static func callerReady(_ name: String, offer: [String: Any], accept: [String: Any],
+    private static func callerReady(_ name: String, offer: [String: Any], accept: [String: Any],
                                                 voiceRelay: String, videoRelay: String) throws -> [String: Any] {
         func hexData(_ hex: String) -> Data {
             Data(stride(from: 0, to: hex.count, by: 2).map { offset in
@@ -1500,15 +1499,18 @@ struct VoiceV4PreconnectRejectTests {
         }
         let material = try #require(accept[name] as? [String: Any])
         let sid = try #require(material["sid"] as? String)
-        let key = try #require(Data(base64Encoded: try #require(material["key"] as? String)))
-        let wk = try #require(Data(base64Encoded: try #require(material["wk"] as? String)))
+        let keyText = try #require(material["key"] as? String)
+        let wkText = try #require(material["wk"] as? String)
+        let key = try #require(Data(base64Encoded: keyText))
+        let wk = try #require(Data(base64Encoded: wkText))
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         var frame: [String: Any] = ["type": "voice_channel_ready_v3", "callId": try #require(offer["callId"] as? String),
             "sessionId": try #require(offer["sessionId"] as? String), "from": try #require(offer["from"] as? String),
             "at": nowMs, "seq": Int64(1), "voiceRelay": voiceRelay, "videoRelay": videoRelay]
         let canonical = try #require(BeamioVoiceV4.frameCanonical(frame))
-        frame["sig"] = try #require(BeamioNativeEthSigner.signEip191(
+        let sig: String = try #require(BeamioNativeEthSigner.signEip191(
             privateKeyHex: String(repeating: "11", count: 32), message: canonical))
+        frame["sig"] = sig
         let opened = BeamioVoiceV4Chunk.Opened(kind: 2, role: 0, flags: 0, seq: 0, captureMs: UInt64(nowMs),
             frameId: 0, fragIdx: 0, fragCnt: 1, data: try JSONSerialization.data(withJSONObject: frame))
         let literal = try BeamioVoiceV4Chunk.seal(locator: hexData(sid), key: key, wk: wk, frame: opened)
