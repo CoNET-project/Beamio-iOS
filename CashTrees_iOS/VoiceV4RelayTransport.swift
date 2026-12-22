@@ -668,10 +668,11 @@ final class VoiceV4RelayTransport {
     }
 
     /// The pre-connect cancel of a callee that accepted natively (J1017): one voice_end_v1 through the same send as the
-    /// handle loss, only before active and only once the peer's voice relay is announced to this transport (J1025,
-    /// J1059: an unannounced peer gets nothing). Call it before `stop()`, which clears the running state.
+    /// handle loss, only before active. Like the page's cancel it goes to the caller's main mailbox, so it does not wait
+    /// for the caller's relay announce; the send itself does nothing without the caller's registered keys and route.
+    /// Call it before `stop()`, which clears the running state.
     func sendPreActiveEnd() {
-        guard running, !announcedActive, !peerEndSent, announced[outgoing[0]] != nil else { return }
+        guard running, !announcedActive, !peerEndSent else { return }
         peerEndSent = true
         let createdAtMs = Int(Self.now())
         io.sendPeerEnd(session.callId, session.sessionId, createdAtMs,

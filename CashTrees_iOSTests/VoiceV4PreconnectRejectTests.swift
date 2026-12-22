@@ -1266,9 +1266,33 @@ struct VoiceV4PreconnectRejectTests {
         var connectedCount: Int { lock.lock(); defer { lock.unlock() }; return connects }
         func notePageAccept() { lock.lock(); pageAccepts += 1; lock.unlock() }
         func notePageUnlock() { lock.lock(); pageUnlocks += 1; lock.unlock() }
-        func noteListen(sid: String, onMessage: @escaping ([String: Any]) -> Void) {
-            lock.lock(); listens[sid] = onMessage; lock.unlock()
+        private var closes: [String: () -> Void] = [:]
+        private var opens: [String: Int] = [:]
+        private var lookups = 0
+        private var peerEnds: [String] = []
+        private var offerSent: [String: Any] = [:]
+        private var acceptSent: [String: Any] = [:]
+        func noteListen(sid: String, onMessage: @escaping ([String: Any]) -> Void, onClose: @escaping () -> Void) {
+            lock.lock(); listens[sid] = onMessage; closes[sid] = onClose; opens[sid, default: 0] += 1; lock.unlock()
         }
+        func noteLookup() { lock.lock(); lookups += 1; lock.unlock() }
+        var lookupCount: Int { lock.lock(); defer { lock.unlock() }; return lookups }
+        func notePeerEnd(_ callId: String, _ sessionId: String) { lock.lock(); peerEnds.append(callId + ":" + sessionId); lock.unlock() }
+        var peerEndList: [String] { lock.lock(); defer { lock.unlock() }; return peerEnds }
+        var peerEndCount: Int { peerEndList.count }
+        func noteOffer(_ offer: [String: Any]) { lock.lock(); offerSent = offer; lock.unlock() }
+        func noteAccept(_ accept: [String: Any]) { lock.lock(); acceptSent = accept; lock.unlock() }
+        var offer: [String: Any] { lock.lock(); defer { lock.unlock() }; return offerSent }
+        var accept: [String: Any] { lock.lock(); defer { lock.unlock() }; return acceptSent }
+        func deliver(sid: String, _ frame: [String: Any]) {
+            lock.lock(); let onMessage = listens[sid]; lock.unlock()
+            onMessage?(frame)
+        }
+        func closeListen(sid: String) {
+            lock.lock(); let onClose = closes[sid]; lock.unlock()
+            onClose?()
+        }
+        func openCount(sid: String) -> Int { lock.lock(); defer { lock.unlock() }; return opens[sid] ?? 0 }
         func fireReady() {
             lock.lock(); let all = Array(listens); lock.unlock()
             for (sid, onMessage) in all {
@@ -1289,9 +1313,11 @@ struct VoiceV4PreconnectRejectTests {
 
     /// The caller's signed offer to the fixture callee, as in VoiceV4PeerCancelAfterAnswerTests (its helper is private there).
     nonisolated private static func lateMountOffer(to: String, nowMs: Int64, callId: String, sessionId: String,
-                                                   key: [UInt8]) -> [String: Any] {
+                                                   key: [UInt8], ttlMs: Int64 = 120_000) -> [String: Any] {
         let from = BeamioNativeEthSigner.address(privateKey: key)!.lowercased()
-        let expires = nowMs + 120_000
+        let expires = nowMs + ttlMs
+        // Real 32-byte channel keys, so the callee can seal its own ready to the caller's channels.
+        let channelKey = Data(repeating: 0x33, count: 32).base64EncodedString()
         let temp = "0x" + String(repeating: "d", count: 40)
         let armor: String = {
             if let url = Bundle(for: LateMountToken.self).url(forResource: "offer-accept", withExtension: "json"),
@@ -1302,7 +1328,7 @@ struct VoiceV4PreconnectRejectTests {
             return ""
         }()
         func channel(_ role: String, sid: String) -> [String: Any] {
-            var ch: [String: Any] = ["sid": sid, "key": "AAAA", "wk": "AAAA", "temp": temp, "tempPgpFpr": "",
+            var ch: [String: Any] = ["sid": sid, "key": channelKey, "wk": channelKey, "temp": temp, "tempPgpFpr": "",
                                      "relayArmor": armor]
             var auth: [String: Any] = ["from": from, "validUntil": expires]
             ch["auth"] = auth
@@ -1337,6 +1363,7 @@ struct VoiceV4PreconnectRejectTests {
     /// The relay IO is stand-in: the production relay table, recorded listens, no network.
     private func withLateMountCall(keys: CalleeKeys = .keyRecord, gate: BeamioConetChatModule.NativeGate? = .g2,
                                    mountBeforeAnswer: Bool = false, appActive: Bool = false,
+                                   answer: Bool = true, ttlMs: Int64 = 120_000,
                                    _ body: (VoiceV4HostCall, LateMountProbe, String, () -> Void) async throws -> Void) async throws {
         typealias Gate = VoiceV4ColdAccept
         let probe = LateMountProbe()
@@ -1345,7 +1372,8 @@ struct VoiceV4PreconnectRejectTests {
         let eoa = VoiceV4FixtureGuardian.calleeEoa
         let offer = Self.lateMountOffer(to: eoa, nowMs: Int64(Date().timeIntervalSince1970 * 1000),
                                         callId: callId, sessionId: sessionId,
-                                        key: [UInt8](repeating: 0x11, count: 32))
+                                        key: [UInt8](repeating: 0x11, count: 32), ttlMs: ttlMs)
+        probe.noteOffer(offer)
         let system = VoiceV4HostCall.SystemIO(
             hasCall: { false }, isRinging: { _, _ in false },
             report: { _, _, done in done(nil) }, start: { _, _, _ in },
@@ -1366,6 +1394,7 @@ struct VoiceV4PreconnectRejectTests {
             Gate.uplink = { _, pending in
                 probe.noteUplink(pending["callId"] as? String ?? "")
                 probe.noteCommitted(pending.compactMapValues { $0 as? String })
+                probe.noteAccept(pending["accept"] as? [String: Any] ?? [:])
             }
             let savedAccount = BeamioNativeAccountPointer.get()
             let host = VoiceV4HostCall(verification: VoiceV4FixtureGuardian.verification, system: system, audio: audio,
@@ -1421,7 +1450,7 @@ struct VoiceV4PreconnectRejectTests {
                 }
                 try #require(host.owns(callId: callId, sessionId: sessionId))
                 probe.noteRing(sessionId)
-                try #require(host.answered(callId: callId, sessionId: sessionId))
+                if answer { try #require(host.answered(callId: callId, sessionId: sessionId)) }
                 try await body(host, probe, callId, mount)
             }
         }
@@ -1446,12 +1475,185 @@ struct VoiceV4PreconnectRejectTests {
     }
 
     nonisolated private static func lateMountIO(_ probe: LateMountProbe) -> VoiceV4RelayTransport.IO {
-        VoiceV4RelayTransport.IO(
-            routes: { done in done(Self.fixtureRelayTable()) },
-            listen: { _, body, onMessage, _, _ in
-                probe.noteListen(sid: body["sessionId"] as? String ?? "", onMessage: onMessage)
+        var io = VoiceV4RelayTransport.IO(
+            routes: { done in
+                probe.noteLookup()
+                done(Self.fixtureRelayTable())
+            },
+            listen: { _, body, onMessage, onClose, _ in
+                probe.noteListen(sid: body["sessionId"] as? String ?? "", onMessage: onMessage, onClose: onClose)
             },
             post: { _, _, done in done(true) })
+        io.sendPeerEnd = { callId, sessionId, _, _ in probe.notePeerEnd(callId, sessionId) }
+        return io
+    }
+
+    /// The caller's signed voice_channel_ready_v3 on the callee's channel `name`, sealed with that channel's keys from
+    /// the native accept. Same construction as VoiceV4RelayAnnounceTests.readyEvent; the caller key is 0x11 here.
+    nonisolated private static func callerReady(_ name: String, offer: [String: Any], accept: [String: Any],
+                                                voiceRelay: String, videoRelay: String) throws -> [String: Any] {
+        func hexData(_ hex: String) -> Data {
+            Data(stride(from: 0, to: hex.count, by: 2).map { offset in
+                let start = hex.index(hex.startIndex, offsetBy: offset)
+                return UInt8(hex[start..<hex.index(start, offsetBy: 2)], radix: 16)!
+            })
+        }
+        let material = try #require(accept[name] as? [String: Any])
+        let sid = try #require(material["sid"] as? String)
+        let key = try #require(Data(base64Encoded: try #require(material["key"] as? String)))
+        let wk = try #require(Data(base64Encoded: try #require(material["wk"] as? String)))
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        var frame: [String: Any] = ["type": "voice_channel_ready_v3", "callId": try #require(offer["callId"] as? String),
+            "sessionId": try #require(offer["sessionId"] as? String), "from": try #require(offer["from"] as? String),
+            "at": nowMs, "seq": Int64(1), "voiceRelay": voiceRelay, "videoRelay": videoRelay]
+        let canonical = try #require(BeamioVoiceV4.frameCanonical(frame))
+        frame["sig"] = try #require(BeamioNativeEthSigner.signEip191(
+            privateKeyHex: String(repeating: "11", count: 32), message: canonical))
+        let opened = BeamioVoiceV4Chunk.Opened(kind: 2, role: 0, flags: 0, seq: 0, captureMs: UInt64(nowMs),
+            frameId: 0, fragIdx: 0, fragCnt: 1, data: try JSONSerialization.data(withJSONObject: frame))
+        let literal = try BeamioVoiceV4Chunk.seal(locator: hexData(sid), key: key, wk: wk, frame: opened)
+        return ["t": "c", "d": literal.dropFirst(36).base64EncodedString()]
+    }
+
+    /// The caller's relays reach the callee's running transport (B6 §5.4). Waits for the probe that adopting them starts.
+    private func announceCaller(_ probe: LateMountProbe, channels: [String] = ["ev"]) async throws {
+        let table = Self.fixtureRelayTable()
+        try #require(table.count >= 2)
+        let before = probe.lookupCount
+        for name in channels {
+            let sid = try #require((probe.accept[name] as? [String: Any])?["sid"] as? String)
+            probe.deliver(sid: sid, try Self.callerReady(name, offer: probe.offer, accept: probe.accept,
+                voiceRelay: table[0].domain, videoRelay: table[1].domain))
+        }
+        #expect(await Self.waitFor { probe.lookupCount > before }, "the caller's ready was adopted")
+        try? await Task.sleep(for: .milliseconds(200))
+    }
+
+    /// Native answer up to the point where the accept has left.
+    private func acceptNatively(_ probe: LateMountProbe) async {
+        #expect(await Self.waitFor(10) { probe.listenCount == 2 }, "native accept path")
+        probe.fireReady()
+        #expect(await Self.waitFor(10) { probe.uplinkCount == 1 }, "one native accept")
+    }
+
+    // MARK: H43 B1 — a natively accepted call that ends before active tells the caller once
+
+    /// The window "accept sent, caller's ready not yet in" sends too: the end goes to the caller's main mailbox.
+    @Test func nativeHangUpBeforeActiveTellsTheCallerOnce() async throws {
+        for announced in [false, true] {
+            try await withLateMountCall { host, probe, callId, _ in
+                await acceptNatively(probe)
+                if announced { try await announceCaller(probe) }
+                let sessionId = probe.ringSessionId
+                #expect(probe.peerEndCount == 0)
+                #expect(host.hangUpFromCallScreen(callId: callId, sessionId: sessionId))
+                #expect(probe.peerEndList == [callId + ":" + sessionId])
+                #expect(host.hangUpFromCallScreen(callId: callId, sessionId: sessionId) == false)
+                #expect(probe.peerEndCount == 1)
+            }
+        }
+    }
+
+    @Test func systemEndBeforeActiveTellsTheCallerOnce() async throws {
+        for userDeclined in [false, true] {
+            try await withLateMountCall { host, probe, callId, _ in
+                await acceptNatively(probe)
+                let sessionId = probe.ringSessionId
+                host.systemEnded(callId: callId, sessionId: sessionId, userDeclined: userDeclined)
+                #expect(probe.peerEndList == [callId + ":" + sessionId])
+                host.systemEnded(callId: callId, sessionId: sessionId, userDeclined: userDeclined)
+                #expect(probe.peerEndCount == 1)
+            }
+        }
+    }
+
+    @Test func lostConnectionBeforeActiveTellsTheCallerOnce() async throws {
+        try await withLateMountCall { host, probe, callId, _ in
+            await acceptNatively(probe)
+            let sessionId = probe.ringSessionId
+            let sid = try #require((probe.accept["ev"] as? [String: Any])?["sid"] as? String)
+            for _ in 0..<2 {
+                let before = probe.openCount(sid: sid)
+                probe.closeListen(sid: sid)
+                #expect(await Self.waitFor(20) { probe.openCount(sid: sid) == before + 1 }, "listen reopened")
+            }
+            #expect(probe.peerEndCount == 0)
+            probe.closeListen(sid: sid)
+            #expect(await Self.waitFor(20) { !host.owns(callId: callId, sessionId: sessionId) }, "connection lost")
+            #expect(probe.peerEndList == [callId + ":" + sessionId])
+        }
+    }
+
+    @Test func setupDeadlineBeforeActiveTellsTheCallerOnce() async throws {
+        try await withLateMountCall(ttlMs: 10_000) { host, probe, callId, _ in
+            await acceptNatively(probe)
+            let sessionId = probe.ringSessionId
+            #expect(host.owns(callId: callId, sessionId: sessionId))
+            #expect(await Self.waitFor(20) { !host.owns(callId: callId, sessionId: sessionId) }, "deadline reached")
+            #expect(probe.peerEndList == [callId + ":" + sessionId])
+        }
+    }
+
+    /// Before the accept leaves nothing is sent.
+    @Test func endBeforeTheAcceptLeavesSendsNothing() async throws {
+        try await withLateMountCall { host, probe, callId, _ in
+            #expect(await Self.waitFor(10) { probe.listenCount == 2 })
+            #expect(host.hangUpFromCallScreen(callId: callId, sessionId: probe.ringSessionId))
+            try? await Task.sleep(for: .milliseconds(200))
+            #expect(probe.uplinkCount == 0)
+            #expect(probe.peerEndCount == 0)
+        }
+    }
+
+    @Test func peerEndFirstAccountChangeAndSignOutSendNothing() async throws {
+        // The caller ends first; a native end that follows finds no call and sends nothing back.
+        try await withLateMountCall { host, probe, callId, _ in
+            await acceptNatively(probe)
+            let sessionId = probe.ringSessionId
+            host.peerCancelled(callId: callId, sessionId: sessionId,
+                               from: try #require(probe.offer["from"] as? String))
+            #expect(!host.owns(callId: callId, sessionId: sessionId))
+            #expect(host.hangUpFromCallScreen(callId: callId, sessionId: sessionId) == false)
+            host.systemEnded(callId: callId, sessionId: sessionId)
+            #expect(probe.peerEndCount == 0)
+        }
+        // Account switch: the new account's page reports ready.
+        try await withLateMountCall { host, probe, callId, _ in
+            await acceptNatively(probe)
+            let other = "0x" + String(repeating: "e", count: 40)
+            BeamioNativeAccountPointer.set(other)
+            host.pageReady(eoa: other, emit: { _, _ in })
+            #expect(!host.owns(callId: callId, sessionId: probe.ringSessionId))
+            #expect(probe.peerEndCount == 0)
+        }
+        // Sign-out: no current account, then an end from the call screen.
+        try await withLateMountCall { host, probe, callId, _ in
+            await acceptNatively(probe)
+            BeamioNativeAccountPointer.clear()
+            #expect(host.hangUpFromCallScreen(callId: callId, sessionId: probe.ringSessionId))
+            #expect(probe.peerEndCount == 0)
+        }
+    }
+
+    @Test func activeNativeCallDoesNotSendThePreConnectCancel() async throws {
+        try await withLateMountCall { host, probe, callId, _ in
+            await acceptNatively(probe)
+            try await announceCaller(probe, channels: ["ev", "eV"])
+            #expect(await Self.waitFor(10) { probe.connectedCount == 1 }, "active")
+            #expect(host.hangUpFromCallScreen(callId: callId, sessionId: probe.ringSessionId))
+            try? await Task.sleep(for: .milliseconds(200))
+            #expect(probe.peerEndCount == 0)
+        }
+    }
+
+    /// The page path sends its own cancel, so the host sends none.
+    @Test func pageAnsweredCallEndedNativelySendsNothing() async throws {
+        try await withLateMountCall(mountBeforeAnswer: true, appActive: true) { host, probe, callId, _ in
+            #expect(await Self.waitFor { probe.pageUnlockCount >= 1 }, "page path")
+            host.systemEnded(callId: callId, sessionId: probe.ringSessionId)
+            #expect(probe.uplinkCount == 0)
+            #expect(probe.peerEndCount == 0)
+        }
     }
 
     /// A cold passcode account: the gate is stubbed open so that only the missing key closes the path. The page unlocks as

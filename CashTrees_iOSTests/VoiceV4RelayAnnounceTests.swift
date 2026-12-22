@@ -1246,6 +1246,65 @@ struct VoiceV4RelayAnnounceTests {
         }
     }
 
+    // H43 B1: the pre-connect cancel of a natively accepted callee leaves once before active, with or without the
+    // caller's ready, and not at all from a stopped transport.
+    @Test func preActiveEndLeavesOnceBeforeActive() async throws {
+        let (rtSession, _) = try await calleeSessionAndIds()
+        let (offer, _) = try fixture()
+        let link = LinkBox()
+        link.routes = [relay("RELAY-A"), relay("RELAY-B")]
+        let counter = SendCounter()
+        var io = linkIO(link)
+        io.sendPeerEnd = { callId, sessionId, createdAtMs, expiresAtMs in
+            counter.sends.append((callId, sessionId))
+            counter.times.append((createdAtMs, expiresAtMs))
+        }
+        let transport = VoiceV4RelayTransport(session: rtSession, deadlineMs: deadlineMs(), io: io) { _ in }
+        transport.sendPreActiveEnd()
+        #expect(counter.sends.isEmpty, "a transport that is not running sends nothing")
+        transport.start()
+        #expect(await waitUntil(seconds: 10) { link.listens.count == 2 })
+        transport.sendPreActiveEnd()
+        transport.sendPreActiveEnd()
+        #expect(counter.sends.count == 1)
+        #expect(counter.sends.first?.callId == offer["callId"] as? String)
+        #expect(counter.sends.first?.sessionId == offer["sessionId"] as? String)
+        #expect(counter.times.first.map { $0.expiresAt - $0.createdAt } == BeamioNativeVoiceSignaling.voiceSignalLifetimeMs)
+        transport.stop()
+        transport.sendPreActiveEnd()
+        #expect(counter.sends.count == 1)
+    }
+
+    @Test func preActiveEndIsNeverSentOnceActive() async throws {
+        try await VoiceV4FixtureGuardian.withInstalledAsync {
+            let (offer, accept) = try fixture()
+            let calleeEoa = try #require(accept["from"] as? String)
+            let evArmor = try #require((accept["ev"] as? [String: Any])?["relayArmor"] as? String)
+            try await withRealCalleeG2(calleeEoa: calleeEoa, armor: evArmor, reqId: 9005) {
+                let rtSession = try #require(VoiceV4RuntimeSession(role: .callee, offer: offer, accept: accept,
+                    eoa: calleeEoa, generation: String(repeating: "a", count: 32), nowMs: Self.nowMs,
+                    verification: VoiceV4FixtureGuardian.verification))
+                let ids = try await calleeListenIds()
+                let table = try fixtureCalleeTable(offer, accept)
+                let link = LinkBox()
+                link.routes = table.routes
+                let counter = SendCounter()
+                var io = linkIO(link)
+                io.sendPeerEnd = { callId, sessionId, _, _ in counter.sends.append((callId, sessionId)) }
+                let events = EventBox()
+                let transport = VoiceV4RelayTransport(session: rtSession, deadlineMs: realNowMs() + 120_000,
+                    io: io, listenPick: table.listenPick) { events.append($0) }
+                transport.start()
+                #expect(await waitUntil(seconds: 10) { link.listens.count == 2 })
+                let active = try await driveCalleeActive(link: link, events: events, ids: ids, offer: offer, accept: accept)
+                #expect(active)
+                transport.sendPreActiveEnd()
+                #expect(counter.sends.isEmpty)
+                transport.stop()
+            }
+        }
+    }
+
     // The handle-loss end is stamped when the handle is lost and lives the cancel lifetime from there. It does not take
     // the offer's expiresAt: the loss comes after the offer window has closed, and the frame must still satisfy createdAt <= expiresAt.
     @Test func handleLossEndLivesTheCancelLifetimeFromTheLoss() async throws {
