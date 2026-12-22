@@ -667,6 +667,17 @@ final class VoiceV4RelayTransport {
         onEvent(.terminal(.connectionLost))
     }
 
+    /// The pre-connect cancel of a callee that accepted natively (J1017): one voice_end_v1 through the same send as the
+    /// handle loss, only before active and only once the peer's voice relay is announced to this transport (J1025,
+    /// J1059: an unannounced peer gets nothing). Call it before `stop()`, which clears the running state.
+    func sendPreActiveEnd() {
+        guard running, !announcedActive, !peerEndSent, announced[outgoing[0]] != nil else { return }
+        peerEndSent = true
+        let createdAtMs = Int(Self.now())
+        io.sendPeerEnd(session.callId, session.sessionId, createdAtMs,
+                       createdAtMs + BeamioNativeVoiceSignaling.voiceSignalLifetimeMs)
+    }
+
     private func receive(_ object: [String: Any], channel: String, token: UUID) {
         guard running, listeners[channel]?.token == token else { return }
         let now = Self.now()

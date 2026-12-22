@@ -199,6 +199,8 @@ final class VoiceV4HostCall {
         /// H38 §7.1/§7.2, H43: this call's accept is sent natively (answered while the app was not active, key usable).
         /// Native owns it from then on; a page, mounted or not, has no part in it.
         var coldNative = false
+        /// H43 B1: the native accept has left this device, so an end of this call before active has to reach the caller.
+        var coldAcceptPosted = false
         let authorization = Authorization()
         var unlockRequests = Set<Int>()
         var unlockInFlight: Int?
@@ -962,8 +964,10 @@ final class VoiceV4HostCall {
                 guard call.authorized, Self.current(call.eoa), Self.now() < call.deadline else { return }
                 if call.coldNative {
                     // H38: a cold native accept goes up natively only; a resident or late page never sends a second one.
-                    if let uplink = VoiceV4ColdAccept.uplink { uplink(call.offer, pending) }
-                    else { VoiceV4SilentLog.point("cold_uplink_unwired") }
+                    if let uplink = VoiceV4ColdAccept.uplink {
+                        call.coldAcceptPosted = true
+                        uplink(call.offer, pending)
+                    } else { VoiceV4SilentLog.point("cold_uplink_unwired") }
                     return
                 }
                 self.send(pending)
@@ -1344,6 +1348,12 @@ final class VoiceV4HostCall {
         }
 
         BeamioNativeVoiceSignaling.markStrictEnded(callId: call.callId, sessionId: call.sessionId, owner: call.eoa)
+        // H43 B1: the page never sends for a natively sent accept. A local end or a failure before active tells the
+        // caller once; an end from the peer, an account change and a system reset tell nobody.
+        if call.coldAcceptPosted, !call.active, cause == .localHangup || cause == .connectionLost,
+           Self.current(call.eoa) {
+            call.transport?.sendPreActiveEnd()
+        }
         call.transport?.stop(notifyPeer: cause == .localHangup && call.active && Self.current(call.eoa))
         call.clearOwnOffer?()
         if call.role == .callee { answerFactory.reset() }
