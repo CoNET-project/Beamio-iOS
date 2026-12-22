@@ -29,6 +29,9 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 
 	private var provider: CXProvider
 	private let controller = CXCallController()
+	private let system: BeamioCallSystem
+	/// Every call UUID this manager has handed to CallKit (incoming report or start action).
+	private var issuedCallUUIDs: Set<UUID> = []
 	private struct CallIdentity {
 		let callId: String
 		let sessionId: String
@@ -355,7 +358,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 		})?.key, includeAnswered || !answeredCallUUIDs.contains(uuid) else { return false }
 		silentDismissUUIDs.insert(uuid)
 		markIntentionallyEnding(uuid)
-		controller.request(CXTransaction(action: CXEndCallAction(call: uuid))) { [weak self] err in
+		requestTransaction(CXTransaction(action: CXEndCallAction(call: uuid))) { [weak self] err in
 			if let err {
 				self?.silentDismissUUIDs.remove(uuid)
 				NSLog("[BeamioCallKit] dismissIncomingSystemCall end failed: %@", err.localizedDescription)
@@ -382,7 +385,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 	/// forceSuspend (those paths collapsed after-b to Home idle through v26).
 	func isStickyPrimaryStillLive() -> Bool {
 		guard let uuid = stickyPrimaryUUID else { return false }
-		return controller.callObserver.calls.contains { $0.uuid == uuid && !$0.hasEnded }
+		return systemCalls.contains { $0.uuid == uuid && !$0.hasEnded }
 	}
 
 	/// v80/v81/v90: Tear a sticky UUID that busy-blocks new dials while CallKit
@@ -393,7 +396,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 	/// `isBusyExcluding` / `wasBusy` re-check see observer ended.
 	func tearGhostStickyUUID(_ sticky: UUID, reason: String) {
 		assert(Thread.isMainThread)
-		let liveBefore = controller.callObserver.calls.contains {
+		let liveBefore = systemCalls.contains {
 			$0.uuid == sticky && !$0.hasEnded
 		}
 		NSLog(
@@ -410,12 +413,12 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 		forgetOwnedIncoming(uuid: sticky)
 		stickyRingingSnapshot = nil
 		let end = CXEndCallAction(call: sticky)
-		controller.request(CXTransaction(action: end)) { [weak self] err in
+		requestTransaction(CXTransaction(action: end)) { [weak self] err in
 			self?.intentionallyEndingUUIDs.remove(sticky)
 		}
 		let waitDeadline = Date().addingTimeInterval(0.35)
 		while Date() < waitDeadline {
-			let stillLive = controller.callObserver.calls.contains {
+			let stillLive = systemCalls.contains {
 				$0.uuid == sticky && !$0.hasEnded
 			}
 			if !stillLive { break }
@@ -482,8 +485,9 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 		// v81: End live CallKit UUIDs with no callIds map (busy-flash leftovers
 		// that keep isBusyExcluding true forever without sticky chrome).
 		// v84: heal/keep unmapped UUIDs owned for *this* incoming callId.
-		let unmappedLive: [(UUID, Bool)] = controller.callObserver.calls.compactMap { call in
+		let unmappedLive: [(UUID, Bool)] = systemCalls.compactMap { call in
 			guard !call.hasEnded else { return nil }
+			guard isOwnCall(call.uuid) else { return nil }
 			guard callIds[call.uuid] == nil else { return nil }
 			guard stickyPrimaryUUID != call.uuid else { return nil }
 			return (call.uuid, call.isOutgoing)
@@ -563,7 +567,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 			// presumed dead (true orphan / invisible chrome — v81 intent).
 			let incomingDifferent = !incoming.isEmpty
 				&& !matches(id, callId: incoming, sessionId: sess)
-			let stickyLive = controller.callObserver.calls.first {
+			let stickyLive = systemCalls.first {
 				$0.uuid == sticky && !$0.hasEnded
 			}
 			if incomingDifferent {
@@ -601,7 +605,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 		let cid = callId.trimmingCharacters(in: .whitespacesAndNewlines)
 		guard !cid.isEmpty else { return false }
 		let sess = sessionId.trimmingCharacters(in: .whitespacesAndNewlines)
-		for call in controller.callObserver.calls where !call.hasEnded {
+		for call in systemCalls where !call.hasEnded {
 			if let id = callIds[call.uuid], matches(id, callId: cid, sessionId: sess) {
 				return true
 			}
@@ -617,7 +621,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 	func liveCallIds() -> Set<String> {
 		assert(Thread.isMainThread)
 		var ids = Set<String>()
-		for call in controller.callObserver.calls where !call.hasEnded {
+		for call in systemCalls where !call.hasEnded {
 			if let id = callIds[call.uuid]?.callId, !id.isEmpty { ids.insert(id) }
 			if let id = ownedIncomingCallIds[call.uuid], !id.isEmpty { ids.insert(id) }
 			if lastReportedUUID == call.uuid, !lastReportedCallId.isEmpty { ids.insert(lastReportedCallId) }
@@ -1769,7 +1773,12 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 		}
 	}
 
-	override init() {
+	override convenience init() {
+		self.init(system: BeamioCallSystem())
+	}
+
+	init(system: BeamioCallSystem) {
+		self.system = system
 		provider = CXProvider(configuration: Self.makeConfiguration())
 		super.init()
 		provider.setDelegate(self, queue: .main)
@@ -1795,7 +1804,11 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 			return
 		}
 		let snapshot = BeamioBusyRule.build(from: gatherBusyInputs())
-		BeamioBusyLedger.shared.publish(snapshot)
+		if let publish = system.publishBusy {
+			publish(snapshot)
+		} else {
+			BeamioBusyLedger.shared.publish(snapshot)
+		}
 		let live = BeamioBusyRule.isBusy(
 			snapshot,
 			excludingCallId: "",
@@ -1810,7 +1823,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 	/// Reads the manager state. Call on the main queue only. The ledger receives a copy of the result.
 	private func gatherBusyInputs() -> BeamioBusyInputs {
 		var inputs = BeamioBusyInputs()
-		inputs.cxCalls = controller.callObserver.calls.map { (uuid: $0.uuid, hasEnded: $0.hasEnded) }
+		inputs.cxCalls = systemCalls.map { (uuid: $0.uuid, hasEnded: $0.hasEnded) }
 		for (uuid, identity) in callIds {
 			inputs.mapped[uuid] = BeamioBusyIdentity(callId: identity.callId, sessionId: identity.sessionId)
 		}
@@ -1851,11 +1864,62 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 	/// `stickyPrimaryUUID` + snapshot for soft-reassert but must clear `callIds`;
 	/// a leftover `callIds` entry made this return true forever → chrome-rescue /
 	/// soft-reassert DEFER skipped → after-b Home idle (v27–v31).
+	///
+	/// Counts every call on the device, so it may only be used to hold back an action.
+	/// An action against a call (suspend, CXEnd) asks `hasLiveOwnCall()` instead.
 	func hasLiveCallKitCall() -> Bool {
-		if controller.callObserver.calls.contains(where: { !$0.hasEnded }) { return true }
+		if systemCalls.contains(where: { !$0.hasEnded }) { return true }
 		// Report in-flight: identity booked before observer lists the UUID.
-		if !callIds.isEmpty, controller.callObserver.calls.isEmpty { return true }
+		if !callIds.isEmpty, systemCalls.isEmpty { return true }
 		return false
+	}
+
+	/// True when Beamio itself has a call that is ringing, connecting or connected. A cellular or
+	/// other-app call never counts.
+	func hasLiveOwnCall() -> Bool {
+		let calls = systemCalls
+		let over = hostEndedUUIDs.union(ignoredLiveUUIDs)
+		let own = calls.filter { isOwnCall($0.uuid) && !over.contains($0.uuid) }
+		if own.contains(where: { !$0.hasEnded }) { return true }
+		// Nothing listed yet: identity booked before the observer lists the UUID.
+		if calls.isEmpty { return callIds.keys.contains { !over.contains($0) } }
+		guard own.isEmpty else { return false }
+		// Only other calls are listed: a report still in flight counts, a leftover map entry does not.
+		return callIds.keys.contains { uuid in
+			!over.contains(uuid)
+				&& (pendingIncomingReportStartedAt[uuid] != nil || startingOutgoingUUIDs[uuid] != nil)
+		}
+	}
+
+	/// Whether this UUID is a Beamio call. An unknown UUID is another app's or the cellular
+	/// network's call and is never ended here.
+	private func isOwnCall(_ uuid: UUID) -> Bool {
+		issuedCallUUIDs.contains(uuid)
+			|| callIds[uuid] != nil
+			|| ownedIncomingCallIds[uuid] != nil
+			|| stickyPrimaryUUID == uuid
+			|| answeredCallUUIDs.contains(uuid)
+			|| lastReportedUUID == uuid
+			|| startingOutgoingUUIDs[uuid] != nil
+			|| pendingIncomingReportStartedAt[uuid] != nil
+			|| ignoredLiveUUIDs.contains(uuid)
+	}
+
+	private var systemCalls: [any BeamioObservedCall] {
+		if let calls = system.calls { return calls() }
+		return controller.callObserver.calls
+	}
+
+	private var appState: UIApplication.State {
+		system.appState?() ?? UIApplication.shared.applicationState
+	}
+
+	private func requestTransaction(_ transaction: CXTransaction, completion: @escaping (Error?) -> Void) {
+		if let request = system.request {
+			request(transaction, completion)
+		} else {
+			controller.request(transaction, completion: completion)
+		}
 	}
 
 	/// True after the user (or debug) answered — shell in-call UI owns the
@@ -1865,7 +1929,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 	func hasAnsweredLiveCall() -> Bool {
 		if !answeredCallUUIDs.isEmpty { return true }
 		if BeamioInCallScreenModel.shared.live { return true }
-		return controller.callObserver.calls.contains { call in
+		return systemCalls.contains { call in
 			!call.hasEnded && answeredCallUUIDs.contains(call.uuid)
 		}
 	}
@@ -1878,7 +1942,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 			NSLog(
 				"[BeamioCallKit] recreateProvider BLOCKED — live CallKit (callIds=%d observerLive=%d sticky=%@ snap=%@)",
 				callIds.count,
-				controller.callObserver.calls.filter { !$0.hasEnded }.count,
+				systemCalls.filter { !$0.hasEnded }.count,
 				stickyPrimaryUUID?.uuidString ?? "-",
 				stickyRingingSnapshot?.callId ?? "-"
 			)
@@ -2074,9 +2138,10 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 		for uuid in callIds.keys where uuid != keep {
 			uuids.insert(uuid)
 		}
-		for call in controller.callObserver.calls {
+		for call in systemCalls {
 			if call.uuid == keep { continue }
 			if call.hasEnded { continue }
+			if !isOwnCall(call.uuid) { continue }
 			uuids.insert(call.uuid)
 		}
 		// Never tear down the sticky primary Incoming/connected call — a busy
@@ -2100,7 +2165,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 			markIntentionallyEnding(uuid)
 			group.enter()
 			let end = CXEndCallAction(call: uuid)
-			controller.request(CXTransaction(action: end)) { [weak self] error in
+			requestTransaction(CXTransaction(action: end)) { [weak self] error in
 				if let error {
 					NSLog(
 						"[BeamioCallKit] CXEndCallAction failed uuid=%@ err=%@ — reportCall fallback",
@@ -2237,6 +2302,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 		)
 		// Do NOT endZombieCalls — that was ending the first ringing call (jitter).
 		// Do NOT add uuid to callIds (would make isBusyExcluding sticky forever).
+		issuedCallUUIDs.insert(uuid)
 		provider.reportNewIncomingCall(with: uuid, update: update) { [weak self] error in
 			guard let self else {
 				DispatchQueue.main.async { completion?(error) }
@@ -2266,7 +2332,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 				}
 				self.markIntentionallyEnding(uuid)
 				let end = CXEndCallAction(call: uuid)
-				self.controller.request(CXTransaction(action: end)) { [weak self] endErr in
+				self.requestTransaction(CXTransaction(action: end)) { [weak self] endErr in
 					guard let self else {
 						completion?(nil)
 						return
@@ -2319,7 +2385,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 		}
 		if let existing = callIds.first(where: { matches($0.value, callId: callId, sessionId: sessionId) }) {
 			let sameCallId = !callId.isEmpty && existing.value.callId == callId
-			let observerAlive = controller.callObserver.calls.contains {
+			let observerAlive = systemCalls.contains {
 				$0.uuid == existing.key && !$0.hasEnded
 			}
 			let anyLiveSame = hasLiveIncoming(forCallId: callId, sessionId: sessionId)
@@ -2572,6 +2638,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 			)
 			if knownFirstTag != nil {
 			}
+			self.issuedCallUUIDs.insert(uuid)
 			self.provider.reportNewIncomingCall(with: uuid, update: update) { [weak self] error in
 				guard let self else {
 					completion?(error)
@@ -2632,6 +2699,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 						self.pendingIncomingReportStartedAt[retryUuid] = CFAbsoluteTimeGetCurrent()
 						self.rememberOwnedIncoming(uuid: retryUuid, callId: callId)
 						self.publishBusySnapshotNow()
+						self.issuedCallUUIDs.insert(retryUuid)
 						self.provider.reportNewIncomingCall(
 							with: retryUuid,
 							update: update
@@ -2798,7 +2866,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 			callIds[uuid] = entry
 		}
 		guard entry.v4ReportedUUID == uuid, pendingIncomingReportStartedAt[uuid] == nil,
-		      let observed = controller.callObserver.calls.first(where: { $0.uuid == uuid }),
+		      let observed = systemCalls.first(where: { $0.uuid == uuid }),
 		      !observed.hasEnded, !observed.hasConnected, !observed.isOutgoing,
 		      let title = VoiceV4HostCall.shared.verifiedRingingTitle(
 		          callId: callId, sessionId: sessionId, owner: entry.v4ReportOwner, generation: generation)
@@ -2859,7 +2927,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 		if existing == nil {
 			let ringing = callIds.filter { entry in
 				!entry.value.isOutgoing
-					&& controller.callObserver.calls.contains {
+					&& systemCalls.contains {
 						$0.uuid == entry.key && !$0.hasEnded && !$0.hasConnected
 					}
 			}
@@ -3083,7 +3151,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 		_ = index
 		let sticky = stickyPrimaryUUID
 		let stickyAlive = sticky.map { uuid in
-			controller.callObserver.calls.contains { $0.uuid == uuid && !$0.hasEnded }
+			systemCalls.contains { $0.uuid == uuid && !$0.hasEnded }
 		} ?? false
 		let anyLive = hasLiveCallKitCall()
 		NSLog(
@@ -3614,7 +3682,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 					)
 					return
 				}
-				if self.hasLiveCallKitCall(), allowForceSuspend {
+				if self.hasLiveOwnCall(), allowForceSuspend {
 					self.scheduleForceSuspendRetries(reason: reason + "-nosticky-live")
 				} else {
 					NSLog(
@@ -3626,7 +3694,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 				}
 				return
 			}
-			let alive = self.controller.callObserver.calls.contains {
+			let alive = self.systemCalls.contains {
 				$0.uuid == sticky && !$0.hasEnded
 			}
 			if alive {
@@ -3653,7 +3721,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 				)
 				self.stickyPrimaryUUID = nil
 				self.stickyPrimaryCallId = ""
-				if self.hasLiveCallKitCall() {
+				if self.hasLiveOwnCall() {
 					self.scheduleForceSuspendRetries(reason: reason + "-orphan-live")
 				}
 				return
@@ -3758,7 +3826,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 				callIds.removeValue(forKey: uuid)
 				answeredCallUUIDs.remove(uuid)
 				forgetOwnedIncoming(uuid: uuid)
-				controller.request(CXTransaction(action: CXEndCallAction(call: uuid))) { _ in }
+				requestTransaction(CXTransaction(action: CXEndCallAction(call: uuid))) { _ in }
 			}
 			if let sticky = stickyPrimaryUUID {
 				clearStickyPrimary(uuid: sticky)
@@ -3781,7 +3849,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 		}
 		let stickyStillLive: Bool = {
 			guard let old = oldSticky else { return false }
-			return controller.callObserver.calls.contains(where: { $0.uuid == old && !$0.hasEnded })
+			return systemCalls.contains(where: { $0.uuid == old && !$0.hasEnded })
 		}()
 		// v53: busy-guard + sticky LIVE → never soft-reassert (incl. ring-keepalive).
 		// v52 keepalive bypassed this → PRE-END A → report hang → Home idle.
@@ -4117,7 +4185,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 			// report). Keep both briefly under maximumCallGroups=2; adopt A'.
 			// v39: zombie-heal MUST end old after A' OK — otherwise zombie A UUID
 			// stays "LIVE" while chrome is gone and CallKit shows nothing.
-			let oldStillLive = self.controller.callObserver.calls.contains {
+			let oldStillLive = self.systemCalls.contains {
 				$0.uuid == old && !$0.hasEnded
 			}
 			// v51: ring-keepalive MUST end old A after A' report succeeds
@@ -4157,7 +4225,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 			self.forgetOwnedIncoming(uuid: old)
 			let end = CXEndCallAction(call: old)
 			let tx = CXTransaction(action: end)
-			self.controller.request(tx) { [weak self] (endErr: Error?) in
+			self.requestTransaction(tx) { [weak self] (endErr: Error?) in
 				guard let self else { return }
 				if let endErr {
 					NSLog(
@@ -4222,7 +4290,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 						self.callIds.removeValue(forKey: uuid)
 						self.answeredCallUUIDs.remove(uuid)
 						self.forgetOwnedIncoming(uuid: uuid)
-						self.controller.request(
+						self.requestTransaction(
 							CXTransaction(action: CXEndCallAction(call: uuid))
 						) { _ in }
 					}
@@ -4271,6 +4339,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 				}
 				return Self.makeAudioOnlyUpdate(displayHandle: display)
 			}()
+			self.issuedCallUUIDs.insert(newUuid)
 			self.provider.reportNewIncomingCall(
 				with: newUuid,
 				update: aPrimeUpdate
@@ -4301,7 +4370,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 				reportNewIncomingAPrime(afterEndingOld: nil)
 				return
 			}
-			let oldStillLive = self.controller.callObserver.calls.contains {
+			let oldStillLive = self.systemCalls.contains {
 				$0.uuid == old && !$0.hasEnded
 			}
 			guard oldStillLive else {
@@ -4330,7 +4399,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 				reportNewIncomingAPrime(afterEndingOld: old.uuidString)
 			}
 			let end = CXEndCallAction(call: old)
-			self.controller.request(CXTransaction(action: end)) { endErr in
+			self.requestTransaction(CXTransaction(action: end)) { endErr in
 				if let endErr {
 					NSLog(
 						"[BeamioCallKit] soft-reassert pre-end CXEnd err=%@ — reportCall fallback",
@@ -4378,7 +4447,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 				self.answeredCallUUIDs.remove(old)
 				self.forgetOwnedIncoming(uuid: old)
 				let end = CXEndCallAction(call: old)
-				self.controller.request(CXTransaction(action: end)) { [weak self] _ in
+				self.requestTransaction(CXTransaction(action: end)) { [weak self] _ in
 					self?.intentionallyEndingUUIDs.remove(old)
 				}
 				self.busyTearWaitReportInFlight = true
@@ -4386,7 +4455,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 				// without hanging forever on dual-LIVE report (v58/v60).
 				let waitDeadline = Date().addingTimeInterval(1.5)
 				while Date() < waitDeadline {
-					let stillLive = self.controller.callObserver.calls.contains {
+					let stillLive = self.systemCalls.contains {
 						$0.uuid == old && !$0.hasEnded
 					}
 					if !stillLive { break }
@@ -4440,7 +4509,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 			}
 			var refreshed = 0
 			let sticky = self.stickyPrimaryUUID
-			for call in self.controller.callObserver.calls where !call.hasEnded {
+			for call in self.systemCalls where !call.hasEnded {
 				guard let id = self.callIds[call.uuid], !id.isOutgoing else { continue }
 				if self.answeredCallUUIDs.contains(call.uuid) { continue }
 				let title: String = {
@@ -4501,7 +4570,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 				)
 				return
 			}
-			guard self.hasLiveCallKitCall() else {
+			guard self.hasLiveOwnCall() else {
 				NSLog(
 					"[BeamioCallKit] force-suspend skip reason=%@ (no live CallKit)",
 					reason
@@ -4535,7 +4604,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 		pendingChromeSuspendWorkItem = nil
 		let allowBusyResuspend =
 			reason.contains("busy-resuspend") && isBusyChromeGuardActive()
-		let state = UIApplication.shared.applicationState
+		let state = appState
 		// v88: answered / shell in-call — never private-suspend (Accept flash /
 		// green-bar re-collapse). tag-applied path hits here directly.
 		if hasAnsweredLiveCall() {
@@ -4548,7 +4617,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 		// The call this suspend was armed for is over (declined, ended, timed
 		// out). Suspending now only sends the user to the home screen while
 		// they are using Beamio.
-		if !hasLiveCallKitCall() {
+		if !hasLiveOwnCall() {
 			NSLog(
 				"[BeamioCallKit] suspend-perform SKIP — no live CallKit call reason=%@",
 				reason
@@ -4581,7 +4650,11 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 			(softReassertInFlight || allowBusyResuspend) ? "yes" : "no"
 		)
 		if state == .active {
-			beamioPerformPrivateAppSuspend()
+			if let suspendApp = system.suspendApp {
+				suspendApp()
+			} else {
+				beamioPerformPrivateAppSuspend()
+			}
 			return
 		}
 		// v82: already `.background` (Safari FG + PushKit wake finished) — CallKit
@@ -4590,7 +4663,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 		// killed the ringing call (`busy-resuspend-give-up:…:tag-applied` /
 		// `resolve-done` crumbs 01:14 / 01:22). Treat bg+live as success.
 		if state == .background,
-			hasLiveCallKitCall() || isStickyPrimaryStillLive()
+			hasLiveOwnCall() || isStickyPrimaryStillLive()
 		{
 			NSLog(
 				"[BeamioCallKit] suspend already-bg OK (v82) reason=%@ — keep live CallKit",
@@ -4604,7 +4677,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 			// v82: never tear a LIVE sticky Incoming just because private suspend
 			// failed (another app stays FG → Beamio stays .background). Only tear
 			// orphan / invisible sticky that would busy-block the next dial.
-			if isStickyPrimaryStillLive() || hasLiveCallKitCall() {
+			if isStickyPrimaryStillLive() || hasLiveOwnCall() {
 				return
 			}
 			if let sticky = stickyPrimaryUUID {
@@ -4622,7 +4695,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 		DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
 			guard let self else { return }
 			let stillOk =
-				self.hasLiveCallKitCall()
+				self.hasLiveOwnCall()
 				|| (allowBusyResuspend && self.isStickyPrimaryStillLive())
 			guard stillOk else {
 				return
@@ -4654,9 +4727,10 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 			self.publishBusySnapshotNow()
 			// Same short display for CXStartCallAction handle — never follow with a
 			// reportCall(updated:) that swaps EOA↔@tag (that collapses bottom chrome).
+			self.issuedCallUUIDs.insert(uuid)
 			let action = CXStartCallAction(call: uuid, handle: CXHandle(type: .generic, value: display))
 			action.isVideo = false
-			self.controller.request(CXTransaction(action: action)) { [weak self] error in
+			self.requestTransaction(CXTransaction(action: action)) { [weak self] error in
 				self?.startingOutgoingUUIDs.removeValue(forKey: uuid)
 					let code = (error as NSError?)?.code ?? 0
 				if error != nil {
@@ -4816,7 +4890,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 					|| stickyRingingSnapshot.map { matches($0, callId: cid, sessionId: sid) } == true
 				if cancelMatchesLastRing {
 					for uuid in callIds.keys {
-						guard controller.callObserver.calls.contains(where: {
+						guard systemCalls.contains(where: {
 							$0.uuid == uuid && !$0.hasEnded && !$0.hasConnected && !$0.isOutgoing
 						}) else { continue }
 						found.insert(uuid)
@@ -4959,7 +5033,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 				pendingMediaStartUUID = nil
 			}
 			// Also request CXEnd so CallKit controller bookkeeping stays consistent.
-			controller.request(CXTransaction(action: CXEndCallAction(call: uuid))) { error in
+			requestTransaction(CXTransaction(action: CXEndCallAction(call: uuid))) { error in
 				if let error {
 					NSLog("[BeamioCallKit] end CXEnd (post reportCall) %@", error.localizedDescription)
 				}
@@ -5444,7 +5518,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 			NSLog("[BeamioCallKit] mute skip — no uuid for callId=%@", callId)
 			return
 		}
-		controller.request(CXTransaction(action: CXSetMutedCallAction(call: uuid, muted: muted))) { error in
+		requestTransaction(CXTransaction(action: CXSetMutedCallAction(call: uuid, muted: muted))) { error in
 			if let error {
 				NSLog("[BeamioCallKit] mute request FAILED %@", error.localizedDescription)
 			}
@@ -5599,6 +5673,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 	func reportEndedVoicePush(completion: ((Error?) -> Void)?) {
 		let uuid = UUID()
 		let update = Self.makeAudioOnlyUpdate(displayHandle: "Beamio")
+		issuedCallUUIDs.insert(uuid)
 		provider.reportNewIncomingCall(with: uuid, update: update) { [weak self] error in
 			DispatchQueue.main.async {
 				if error == nil { self?.reportHostEnded(uuid, reason: .remoteEnded) }

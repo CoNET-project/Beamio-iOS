@@ -463,7 +463,7 @@ final class CashTreesWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegat
             NSLog(
                 "[CashTrees] becameActive — answered/in-call LEAVE-ALONE (v87, no force-suspend)"
             )
-        } else if ck.hasLiveCallKitCall() {
+        } else if ck.hasLiveOwnCall() {
             ck.refreshLiveIncomingChrome(reason: "became-active")
             ck.scheduleForceSuspendRetries(reason: "became-active")
         }
