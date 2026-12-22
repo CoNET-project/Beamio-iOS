@@ -1309,6 +1309,45 @@ struct VoiceV4RelayAnnounceTests {
         }
     }
 
+    /// H45 (captured audio): a caller already on main seals and dispatches captured audio in its own turn, not through a
+    /// second main-queue hop. The main thread is blocked below; `prepareMedia` runs off main, so it is reached only if the
+    /// frame was dispatched synchronously.
+    @MainActor
+    @Test func capturedAudioIsSealedInItsOwnMainTurn() async throws {
+        try await VoiceV4FixtureGuardian.withInstalledAsync {
+            let (offer, accept) = try fixture()
+            let calleeEoa = try #require(accept["from"] as? String)
+            let evArmor = try #require((accept["ev"] as? [String: Any])?["relayArmor"] as? String)
+            try await withRealCalleeG2(calleeEoa: calleeEoa, armor: evArmor, reqId: 9048) {
+                let rtSession = try #require(VoiceV4RuntimeSession(role: .callee, offer: offer, accept: accept,
+                    eoa: calleeEoa, generation: String(repeating: "c", count: 32), nowMs: Self.nowMs,
+                    verification: VoiceV4FixtureGuardian.verification))
+                let ids = try await calleeListenIds()
+                let table = try fixtureCalleeTable(offer, accept)
+                let link = LinkBox()
+                link.routes = table.routes
+                link.mediaEntries = table.routes + [relay("ENTRY-1")]
+                let held = HeldPreparations()
+                let prepared = DispatchSemaphore(value: 0)
+                var io = linkIO(link)
+                io.prepareMedia = { _, _, done in
+                    prepared.signal()
+                    held.hold(done)
+                }
+                let events = EventBox()
+                let transport = VoiceV4RelayTransport(session: rtSession, deadlineMs: realNowMs() + 120_000,
+                    io: io, listenPick: table.listenPick) { events.append($0) }
+                transport.start()
+                defer { held.releaseAll(); transport.stop() }
+                #expect(await waitUntil(seconds: 10) { link.listens.count == 2 })
+                #expect(try await driveCalleeActive(link: link, events: events, ids: ids, offer: offer, accept: accept))
+
+                transport.sendCapturedAudio(Data([7]))
+                #expect(prepared.wait(timeout: .now() + 2) == .success)
+            }
+        }
+    }
+
     private func fixtureCalleeTable(_ offer: [String: Any], _ accept: [String: Any]) throws -> (routes: [BeamioVoiceV3.Relay], listenPick: [String: String]) {
         let cv = try #require(offer["cv"] as? [String: Any])
         let cV = try #require(offer["cV"] as? [String: Any])
