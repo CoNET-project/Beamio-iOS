@@ -196,7 +196,7 @@ final class VoiceV4HostCall {
         var shown = false
         var unlocked = false
         var authorized = false
-        /// H38 §7.1/§7.2, H43: this call's accept is sent natively while the app is not active (confirmedNoPasscode only).
+        /// H38 §7.1/§7.2, H43: this call's accept is sent natively (answered while the app was not active, key usable).
         /// Native owns it from then on; a page, mounted or not, has no part in it.
         var coldNative = false
         let authorization = Authorization()
@@ -700,7 +700,7 @@ final class VoiceV4HostCall {
         call.started = true
         call.generation = generation
         admitFetchedOffer(call)
-        if VoiceV4ColdNoPasscode.coldPathOpen(eoa: call.eoa) {
+        if VoiceV4ColdAccept.pathOpen(eoa: call.eoa) {
             return acceptColdWithoutPage(call, generation: generation)
         }
         sendUnlock(call)
@@ -715,10 +715,9 @@ final class VoiceV4HostCall {
         return true
     }
 
-    /// H38 §7.1/§7.2 as amended by H43, the only exception to the page unlock: a CallKit answer while the app is not
-    /// active (lock screen or background, with or without a mounted page), on an account whose trust record is
-    /// confirmedNoPasscode. Same native authorize, relay pick and accept signing as `resume`; the page unlock ack is
-    /// replaced by the trust record. Locked or unknown never gets here.
+    /// H38 §7.1/§7.2 as amended by H43 (app passcode locks the UI only): a CallKit answer while the app is not active
+    /// (lock screen or background, with or without a mounted page), when native can use this account's key now. Same
+    /// native authorize, relay pick and accept signing as `resume`; no page unlock ack and no passcode state is read.
     /// Returns false (CallKit answer fails, nothing is sent) when authorization is refused.
     private func acceptColdWithoutPage(_ call: Call, generation: String) -> Bool {
         call.coldNative = true
@@ -750,7 +749,7 @@ final class VoiceV4HostCall {
                 self.answerFactory.create(offer: call.offer, eoa: eoa, generation: generation, relays: relays,
                     currentlyAuthorized: {
                         authorization.isValid() && Self.current(eoa) && Self.now() < deadline
-                            && VoiceV4ColdNoPasscode.trust(eoa) == .confirmedNoPasscode
+                            && VoiceV4ColdAccept.keyUsable(eoa: eoa)
                     }) { result in
                     DispatchQueue.main.async {
                         guard valid(), let identity = call.identity,
@@ -963,7 +962,7 @@ final class VoiceV4HostCall {
                 guard call.authorized, Self.current(call.eoa), Self.now() < call.deadline else { return }
                 if call.coldNative {
                     // H38: a cold native accept goes up natively only; a resident or late page never sends a second one.
-                    if let uplink = VoiceV4ColdNoPasscode.uplink { uplink(call.offer, pending) }
+                    if let uplink = VoiceV4ColdAccept.uplink { uplink(call.offer, pending) }
                     else { VoiceV4SilentLog.point("cold_uplink_unwired") }
                     return
                 }
@@ -1391,26 +1390,12 @@ final class VoiceV4HostCall {
     }
 }
 
-/// Persisted passcode trust of one account (H38 §5). `unknown` covers missing, unreadable and untrusted records:
-/// none of them may be read as "no passcode".
-enum VoiceV4PasscodeTrust: Equatable {
-    case confirmedNoPasscode
-    case locked
-    case unknown
-}
-
-/// H38 §7.1/§7.2 (amended by H43) native accept gate. Production trust is the SDK's persisted standing (0.2.12); the uplink is the
-/// native accept sender below. Tests replace both seams.
-enum VoiceV4ColdNoPasscode {
-    /// Production: the 0.2.12 persisted standing of the account (H38 §5). Tests replace this seam.
-    static var trust: (_ eoa: String) -> VoiceV4PasscodeTrust = { eoa in
-        // chat-sdk-ios 0.2.12 persisted standing. Only confirmedNoPasscode passes; locked and unknown are refused.
-        switch BeamioPasscodeSession.shared.persistedStanding(eoa: eoa) {
-        case .confirmedNoPasscode: return .confirmedNoPasscode
-        case .locked: return .locked
-        case .unknown: return .unknown
-        }
-    }
+/// H38 §7.1/§7.2 (amended by H43) native accept gate. The app passcode locks the UI only: its state is not read here.
+/// Tests replace the seams.
+enum VoiceV4ColdAccept {
+    /// Production: the SDK's chat gate. `signEip191` answers only in G2 (the session of the record account completed
+    /// `init`); in G0/G1 it refuses, so such a call stays on the page path instead of failing after the answer.
+    static var gate: () -> BeamioConetChatModule.NativeGate = { BeamioConetChatModule.nativeGate() }
     /// Production: the application state at answer time, read on the main thread (`answered` runs on the CXProvider
     /// delegate queue, which is main). A CallKit answer from the lock screen or the background is not `.active`.
     static var appIsActive: () -> Bool = { UIApplication.shared.applicationState == .active }
@@ -1423,15 +1408,19 @@ enum VoiceV4ColdNoPasscode {
         VoiceV4ColdAcceptUplink.shared.send(offer: offer, accept: accept)
     }
 
-    /// Pure decision of H43: only confirmedNoPasscode and an answer while the app is not active open the path.
-    static func allowsColdNativeAccept(trust: VoiceV4PasscodeTrust, appActive: Bool) -> Bool {
-        trust == .confirmedNoPasscode && !appActive
+    /// Native can sign for `eoa` now: the device account pointer names it, the chat gate is G2, and its key is there to
+    /// read. Nothing is kept: the key bytes the check reads are wiped by the SDK.
+    static func keyUsable(eoa: String) -> Bool {
+        let account = eoa.lowercased()
+        return BeamioNativeAccountPointer.get().lowercased() == account && gate() == .g2
+            && BeamioNativeWallet.hasKey(eoa: account)
     }
 
-    /// The path is open only with an uplink wired and every condition met at answer time.
-    static func coldPathOpen(eoa: String) -> Bool {
-        guard uplink != nil else { return false }
-        return allowsColdNativeAccept(trust: trust(eoa), appActive: appIsActive())
+    /// The path is open only with an uplink wired, the app not active and the key usable at answer time. The key is not
+    /// read while the app is active.
+    static func pathOpen(eoa: String) -> Bool {
+        guard uplink != nil, !appIsActive() else { return false }
+        return keyUsable(eoa: eoa)
     }
 }
 

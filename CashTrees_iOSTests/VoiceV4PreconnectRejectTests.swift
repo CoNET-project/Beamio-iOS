@@ -843,39 +843,81 @@ struct VoiceV4PreconnectRejectTests {
         }
     }
 
-    @Test func coldNativeAcceptOpensOnlyForConfirmedNoPasscodeWhileTheAppIsNotActive() {
-        typealias Gate = VoiceV4ColdNoPasscode
-        #expect(Gate.allowsColdNativeAccept(trust: .confirmedNoPasscode, appActive: false))
-        #expect(Gate.allowsColdNativeAccept(trust: .confirmedNoPasscode, appActive: true) == false)
-        #expect(Gate.allowsColdNativeAccept(trust: .locked, appActive: false) == false)
-        #expect(Gate.allowsColdNativeAccept(trust: .locked, appActive: true) == false)
-        #expect(Gate.allowsColdNativeAccept(trust: .unknown, appActive: false) == false)
-        #expect(Gate.allowsColdNativeAccept(trust: .unknown, appActive: true) == false)
-    }
+    /// The app passcode locks the UI only: every passcode state opens the path when native can use the key, and none opens
+    /// it without the key. The key and the standing are read by the SDK's production passcode store over a memory item store.
+    @Test func everyPasscodeStateWithAUsableKeyOpensTheNativePathAndNoKeyNeverDoes() async throws {
+        typealias Gate = VoiceV4ColdAccept
+        let phrase = String(repeating: "abandon ", count: 11) + "about"
+        let account = try #require(BeamioPwaWalletSync.derivedAccountUnchecked(phrase: phrase))
+        let eoa = account.eoa
+        try await VoiceHostPointerGate.run {
+            let savedGate = Gate.gate
+            let savedActive = Gate.appIsActive
+            let savedUplink = Gate.uplink
+            let savedStore = BeamioNativeWallet.keyStore
+            let savedAccount = BeamioNativeAccountPointer.get()
+            defer {
+                Gate.gate = savedGate
+                Gate.appIsActive = savedActive
+                Gate.uplink = savedUplink
+                BeamioCipherUnlock.clear()
+                BeamioNativeWallet.keyStore = savedStore
+                if savedAccount.isEmpty { BeamioNativeAccountPointer.clear() }
+                else { BeamioNativeAccountPointer.set(savedAccount) }
+            }
+            Gate.gate = { .g2 }
+            Gate.appIsActive = { false }
+            Gate.uplink = { _, _ in }
+            BeamioNativeAccountPointer.set(eoa)
+            func seat(_ items: MemoryItemStore, unlocked: Bool) {
+                BeamioCipherUnlock.clear()
+                BeamioNativeWallet.keyStore = Self.passcodeStore(over: items)
+                if unlocked { BeamioCipherUnlock.hold(eoa: eoa, key: [UInt8](account.key)) }
+            }
+            func standing() -> BeamioPasscodeStanding { BeamioPasscodeSession.shared.persistedStanding(eoa: eoa) }
 
-    @Test func coldPathStaysClosedWithoutAnUplinkAndWithAnyTrustOtherThanConfirmed() {
-        typealias Gate = VoiceV4ColdNoPasscode
-        let savedTrust = Gate.trust
-        let savedActive = Gate.appIsActive
-        let savedUplink = Gate.uplink
-        defer {
-            Gate.trust = savedTrust
-            Gate.appIsActive = savedActive
-            Gate.uplink = savedUplink
+            // No passcode: the plaintext set of this account.
+            let plain = MemoryItemStore()
+            #expect(BeamioMnemonicSets.save(phrase: phrase, store: plain, utc: "2026-12-21T00:00:00Z") == .updated)
+            seat(plain, unlocked: false)
+            #expect(standing() == .confirmedNoPasscode)
+            #expect(Gate.pathOpen(eoa: eoa), "state=no_passcode")
+            // A passcode account whose key this process holds (the page unlocked it earlier).
+            let envelope = MemoryItemStore()
+            try envelope.writePasscodeRecord(for: eoa)
+            seat(envelope, unlocked: true)
+            #expect(standing() == .locked)
+            #expect(Gate.pathOpen(eoa: eoa), "state=passcode_unlocked_in_process")
+            // Unknown standing, key held.
+            seat(MemoryItemStore(), unlocked: true)
+            #expect(standing() == .unknown)
+            #expect(Gate.pathOpen(eoa: eoa), "state=unknown")
+            // Cold passcode account: no key in this process.
+            seat(envelope, unlocked: false)
+            #expect(standing() == .locked)
+            #expect(Gate.pathOpen(eoa: eoa) == false)
+            // No record and no key.
+            seat(MemoryItemStore(), unlocked: false)
+            #expect(Gate.pathOpen(eoa: eoa) == false)
+
+            // With the key there, each of the other conditions still closes the path.
+            seat(plain, unlocked: false)
+            #expect(Gate.pathOpen(eoa: eoa))
+            for closed in [BeamioConetChatModule.NativeGate.g0, BeamioConetChatModule.NativeGate.g1] {
+                Gate.gate = { closed }
+                #expect(Gate.pathOpen(eoa: eoa) == false, "gate closed")
+            }
+            Gate.gate = { .g2 }
+            Gate.appIsActive = { true }
+            #expect(Gate.pathOpen(eoa: eoa) == false)
+            Gate.appIsActive = { false }
+            Gate.uplink = nil
+            #expect(Gate.pathOpen(eoa: eoa) == false)
+            Gate.uplink = { _, _ in }
+            // Another account on the device pointer.
+            BeamioNativeAccountPointer.set(Self.callee)
+            #expect(Gate.keyUsable(eoa: eoa) == false)
         }
-        let eoa = Self.callee
-        Gate.appIsActive = { false }
-        Gate.trust = { _ in .confirmedNoPasscode }
-        // Confirmed trust in the background still needs a wired uplink.
-        Gate.uplink = nil
-        #expect(Gate.coldPathOpen(eoa: eoa) == false)
-        Gate.uplink = { _, _ in }
-        #expect(Gate.coldPathOpen(eoa: eoa))
-        // Locked and unknown never open it, even with an uplink.
-        Gate.trust = { _ in .locked }
-        #expect(Gate.coldPathOpen(eoa: eoa) == false)
-        Gate.trust = { _ in .unknown }
-        #expect(Gate.coldPathOpen(eoa: eoa) == false)
     }
 
     @Test func answerBeforeMediaShowsThePendingLabelAndStartsNoTimer() {
@@ -1131,25 +1173,16 @@ struct VoiceV4PreconnectRejectTests {
         }
     }
 
-    @Test func withConfirmedTrustTheColdUplinkPostsExactlyOneAcceptForNativeAndLatePage() async {
-        typealias Gate = VoiceV4ColdNoPasscode
-        let savedTrust = Gate.trust
-        let savedActive = Gate.appIsActive
+    @Test func theColdUplinkPostsExactlyOneAcceptForNativeAndLatePage() async {
+        typealias Gate = VoiceV4ColdAccept
         let savedUplink = Gate.uplink
-        defer {
-            Gate.trust = savedTrust
-            Gate.appIsActive = savedActive
-            Gate.uplink = savedUplink
-        }
+        defer { Gate.uplink = savedUplink }
         let probe = UplinkProbe()
         let uplink = VoiceV4ColdAcceptUplink(dependencies: uplinkDependencies(probe))
-        Gate.trust = { _ in .confirmedNoPasscode }
-        Gate.appIsActive = { false }
         Gate.uplink = { offer, pending in
             guard let accept = pending["accept"] as? [String: Any] else { return }
             uplink.send(offer: offer, accept: accept)
         }
-        #expect(Gate.coldPathOpen(eoa: Self.callee))
         // Native cold accept, then the late page mounts and tries to send the same accept again.
         let callId = String(repeating: "1", count: 16) + String(repeating: "2", count: 16)
         let sessionId = String(repeating: "3", count: 16) + String(repeating: "4", count: 16)
@@ -1158,8 +1191,6 @@ struct VoiceV4PreconnectRejectTests {
         Gate.uplink?(offer, ["accept": accept])
         uplink.send(offer: offer, accept: accept)
         // Restore before suspending: the seams are global and other suites answer calls on mounted pages.
-        Gate.trust = savedTrust
-        Gate.appIsActive = savedActive
         Gate.uplink = savedUplink
         #expect(await Self.waitFor { probe.postCount == 1 })
         try? await Task.sleep(for: .milliseconds(200))
@@ -1170,6 +1201,50 @@ struct VoiceV4PreconnectRejectTests {
 
     private final class LateMountToken {}
 
+    /// Test-only memory item store (synthetic data, no Keychain): the raw items the SDK's standing and passcode store read.
+    nonisolated private final class MemoryItemStore: BeamioChatRawItemStoring {
+        private var items: [String: Data] = [:]
+        private var keys: [String: Data] = [:]
+
+        /// A structurally valid v3 passcode record with the current pointer naming it; nothing here is decrypted.
+        func writePasscodeRecord(for eoa: String) throws {
+            let item = BeamioMnemonicSets.setName(eoa) + ".c.1"
+            let envelope: [String: Any] = [
+                "v": 3, "mode": "passcode", "eoa": eoa, "kdf": "argon2id/m=32768/t=3/p=1/dkLen=32",
+                "salt": Data(repeating: 1, count: 16).base64EncodedString(),
+                "iv": Data(repeating: 2, count: 12).base64EncodedString(),
+                "alg": "AES-256-GCM", "ct": Data(repeating: 3, count: 32).base64EncodedString(),
+            ]
+            let record: [String: Any] = ["v": 1, "mode": "cipher", "eoa": eoa, "envelope": envelope]
+            let pointer: [String: Any] = ["v": 1, "eoa": eoa, "kind": "cipher", "item": item]
+            _ = rawWrite(account: item, bytes: try JSONSerialization.data(withJSONObject: record))
+            _ = rawWrite(account: BeamioMnemonicSets.currentName, bytes: try JSONSerialization.data(withJSONObject: pointer))
+        }
+
+        func write(eoa: String, key: Data) -> Bool { keys[eoa.lowercased()] = key; return true }
+        func read(eoa: String) -> Data? { keys[eoa.lowercased()] }
+        func delete(eoa: String) { keys[eoa.lowercased()] = nil }
+        func migrationMarkerExists(eoa: String) -> Bool { false }
+        func setMigrationMarker(eoa: String) -> Bool { true }
+        func hasAnyKeyRecord() -> Bool { !keys.isEmpty }
+        func enumerateKeyOwners() -> [String]? { Array(keys.keys) }
+        func itemState(_ kind: BeamioChatWalletItemKind, eoa: String) -> BeamioChatItemState { .absent }
+        func writeItem(_ kind: BeamioChatWalletItemKind, eoa: String, value: Data) -> Bool { false }
+        func readItem(_ kind: BeamioChatWalletItemKind, eoa: String) -> Data? { nil }
+        func deleteItem(_ kind: BeamioChatWalletItemKind, eoa: String) -> Bool { false }
+        func intentOwners() -> [String]? { [] }
+        func accountName(_ kind: BeamioChatWalletItemKind, eoa: String) -> String { "\(kind):\(eoa.lowercased())" }
+        func rawRead(account: String) -> BeamioChatRawItem { items[account].map { .present($0) } ?? .absent }
+        func rawWrite(account: String, bytes: Data) -> Bool { items[account] = bytes; return true }
+        func rawDelete(account: String) -> Bool { items[account] = nil; return true }
+    }
+
+    nonisolated private static func passcodeStore(over items: MemoryItemStore) -> BeamioPasscodeWalletStore {
+        BeamioPasscodeWalletStore(records: BeamioPasscodeKeychainRecords.standard,
+                                  hardware: BeamioPasscodeKeychainHardware.standard,
+                                  legacy: items, session: BeamioPasscodeSession.shared)
+    }
+
     nonisolated private final class LateMountProbe: @unchecked Sendable {
         private let lock = NSLock()
         private var uplinks: [String] = []
@@ -1179,6 +1254,9 @@ struct VoiceV4PreconnectRejectTests {
         private var committed: [String: String] = [:]
         private var ends = 0
         private var connects = 0
+        private var ringSession = ""
+        func noteRing(_ sessionId: String) { lock.lock(); ringSession = sessionId; lock.unlock() }
+        var ringSessionId: String { lock.lock(); defer { lock.unlock() }; return ringSession }
         func noteUplink(_ callId: String) { lock.lock(); uplinks.append(callId); lock.unlock() }
         func noteCommitted(_ identity: [String: String]) { lock.lock(); committed = identity; lock.unlock() }
         func noteEnd() { lock.lock(); ends += 1; lock.unlock() }
@@ -1244,12 +1322,23 @@ struct VoiceV4PreconnectRejectTests {
         return offer
     }
 
-    /// Answers one verified incoming call on a fresh host, with the trust seam and the uplink seam set for the case.
+    /// The key the device holds for the callee when the call is answered.
+    private enum CalleeKeys {
+        /// The fixture's own key record; no passcode record, so the SDK's standing is unknown.
+        case keyRecord
+        /// A passcode record, and the key held in this process (the page unlocked it earlier).
+        case passcodeUnlocked
+        /// A passcode record and no key in this process (cold passcode account).
+        case passcodeCold
+    }
+
+    /// Answers one verified incoming call on a fresh host, with the gate, app state and uplink seams set for the case.
+    /// `gate` nil leaves the SDK's production gate in place.
     /// The relay IO is stand-in: the production relay table, recorded listens, no network.
-    private func withLateMountCall(trust: VoiceV4PasscodeTrust, mountBeforeReady: Bool,
+    private func withLateMountCall(keys: CalleeKeys = .keyRecord, gate: BeamioConetChatModule.NativeGate? = .g2,
                                    mountBeforeAnswer: Bool = false, appActive: Bool = false,
                                    _ body: (VoiceV4HostCall, LateMountProbe, String, () -> Void) async throws -> Void) async throws {
-        typealias Gate = VoiceV4ColdNoPasscode
+        typealias Gate = VoiceV4ColdAccept
         let probe = LateMountProbe()
         let callId = Self.lateMountHex32()
         let sessionId = Self.lateMountHex32()
@@ -1264,15 +1353,15 @@ struct VoiceV4PreconnectRejectTests {
             end: { _, _ in probe.noteEnd() }, legacyEnded: { _, _ in probe.noteEnd() }, mediaReceived: { _, _ in })
         let audio = VoiceV4HostCall.AudioIO(start: { _ in }, stop: {}, setMuted: { _ in }, play: { _ in })
         try await VoiceHostPointerGate.run {
-            let savedTrust = Gate.trust
+            let savedGate = Gate.gate
             let savedActive = Gate.appIsActive
             let savedUplink = Gate.uplink
             defer {
-                Gate.trust = savedTrust
+                Gate.gate = savedGate
                 Gate.appIsActive = savedActive
                 Gate.uplink = savedUplink
             }
-            Gate.trust = { _ in trust }
+            if let gate { Gate.gate = { gate } }
             Gate.appIsActive = { appActive }
             Gate.uplink = { _, pending in
                 probe.noteUplink(pending["callId"] as? String ?? "")
@@ -1284,6 +1373,19 @@ struct VoiceV4PreconnectRejectTests {
             try await VoiceV4FixtureGuardian.withInstalledAsync {
                 BeamioNativeAccountPointer.set(eoa)
                 BeamioNativeAccountPointer.acceptRun(eoa)
+                let fixtureStore = BeamioNativeWallet.keyStore
+                defer {
+                    BeamioCipherUnlock.clear()
+                    BeamioNativeWallet.keyStore = fixtureStore
+                }
+                if keys != .keyRecord {
+                    let items = MemoryItemStore()
+                    try items.writePasscodeRecord(for: eoa)
+                    BeamioNativeWallet.keyStore = Self.passcodeStore(over: items)
+                    if keys == .passcodeUnlocked {
+                        BeamioCipherUnlock.hold(eoa: eoa, key: [UInt8](repeating: 0x22, count: 32))
+                    }
+                }
             // The accept is built only for a caller whose key verdict passed: seed it through the same chain mock the contract test uses.
             let (chainArmor, chainSubkeyFp) = try VoiceV4RelayAnnounceTests.syntheticCallerKey()
             let savedTransport = AddressPGPChain.transport
@@ -1318,6 +1420,7 @@ struct VoiceV4PreconnectRejectTests {
                     try await Task.sleep(for: .milliseconds(25))
                 }
                 try #require(host.owns(callId: callId, sessionId: sessionId))
+                probe.noteRing(sessionId)
                 try #require(host.answered(callId: callId, sessionId: sessionId))
                 try await body(host, probe, callId, mount)
             }
@@ -1351,21 +1454,26 @@ struct VoiceV4PreconnectRejectTests {
             post: { _, _, done in done(true) })
     }
 
-    @Test func lockedTrustNeverGoesUpNativelyAndThePageGetsTheUnlockInstead() async throws {
-        try await withLateMountCall(trust: .locked, mountBeforeReady: false) { _, probe, _, mount in
+    /// A cold passcode account: the gate is stubbed open so that only the missing key closes the path. The page unlocks as
+    /// before; nothing goes up and the call is not ended.
+    @Test func coldPasscodeAccountWithoutAKeyStaysOnThePageAndEndsNothing() async throws {
+        try await withLateMountCall(keys: .passcodeCold) { host, probe, callId, mount in
+            #expect(BeamioPasscodeSession.shared.persistedStanding(eoa: VoiceV4FixtureGuardian.calleeEoa) == .locked)
             mount()
             #expect(await Self.waitFor { probe.pageUnlockCount >= 1 })
             try? await Task.sleep(for: .milliseconds(300))
             #expect(probe.uplinkCount == 0)
             #expect(probe.listenCount == 0)
             #expect(probe.pageAcceptCount == 0)
+            #expect(probe.endCount == 0)
+            #expect(host.owns(callId: callId, sessionId: probe.ringSessionId))
         }
     }
 
     /// H38 r5 positive: a confirmed cold call with no page. The native accept goes up once when the listens are ready; the late page
     /// mounts afterwards, and a repeated ready from the same listens posts nothing more (one valid accept in total).
     @Test func confirmedColdCallPostsExactlyOneNativeAcceptAndTheLatePageAddsNone() async throws {
-        try await withLateMountCall(trust: .confirmedNoPasscode, mountBeforeReady: false) { _, probe, _, mount in
+        try await withLateMountCall { _, probe, _, mount in
             #expect(await Self.waitFor { probe.listenCount == 2 })
             probe.fireReady()
             #expect(await Self.waitFor { probe.uplinkCount == 1 })
@@ -1380,7 +1488,7 @@ struct VoiceV4PreconnectRejectTests {
     // MARK: - H43: the app is not active and the page is already mounted
 
     @Test func lockedScreenAnswerWithAResidentPageGoesUpNativelyOnce() async throws {
-        try await withLateMountCall(trust: .confirmedNoPasscode, mountBeforeReady: false, mountBeforeAnswer: true) { host, probe, callId, _ in
+        try await withLateMountCall(mountBeforeAnswer: true) { host, probe, callId, _ in
             #expect(await Self.waitFor { probe.listenCount == 2 })
             probe.fireReady()
             #expect(await Self.waitFor { probe.uplinkCount == 1 })
@@ -1399,9 +1507,8 @@ struct VoiceV4PreconnectRejectTests {
         }
     }
 
-    @Test func foregroundActiveAnswerStaysOnThePageEvenWithConfirmedTrust() async throws {
-        try await withLateMountCall(trust: .confirmedNoPasscode, mountBeforeReady: false,
-                                    mountBeforeAnswer: true, appActive: true) { _, probe, _, _ in
+    @Test func foregroundActiveAnswerStaysOnThePageEvenWithAUsableKey() async throws {
+        try await withLateMountCall(mountBeforeAnswer: true, appActive: true) { _, probe, _, _ in
             #expect(await Self.waitFor { probe.pageUnlockCount >= 1 })
             try? await Task.sleep(for: .milliseconds(300))
             #expect(probe.uplinkCount == 0)
@@ -1410,20 +1517,47 @@ struct VoiceV4PreconnectRejectTests {
         }
     }
 
-    @Test func lockedAndUnknownTrustStayOnTheResidentPageWhileTheAppIsNotActive() async throws {
-        for trust in [VoiceV4PasscodeTrust.locked, VoiceV4PasscodeTrust.unknown] {
-            try await withLateMountCall(trust: trust, mountBeforeReady: false, mountBeforeAnswer: true) { _, probe, _, _ in
-                #expect(await Self.waitFor { probe.pageUnlockCount >= 1 })
+    /// Locked and unknown standings with a usable key go up natively, once, and the page is never asked to unlock. The
+    /// accept is built past `currentlyAuthorized`, which reads the same key rule.
+    @Test func passcodeStatesWithAUsableKeyGoUpNativelyOnceFromAResidentPage() async throws {
+        for keys in [CalleeKeys.keyRecord, CalleeKeys.passcodeUnlocked] {
+            try await withLateMountCall(keys: keys, mountBeforeAnswer: true) { _, probe, _, _ in
+                let standing = BeamioPasscodeSession.shared.persistedStanding(eoa: VoiceV4FixtureGuardian.calleeEoa)
+                #expect(standing == (keys == .passcodeUnlocked ? .locked : .unknown))
+                #expect(await Self.waitFor { probe.listenCount == 2 }, "native accept path")
+                probe.fireReady()
+                #expect(await Self.waitFor { probe.uplinkCount == 1 }, "one native accept")
+                try? await Task.sleep(for: .milliseconds(300))
+                #expect(probe.uplinkCount == 1)
+                #expect(probe.pageUnlockCount == 0)
+                #expect(probe.pageAcceptCount == 0)
+                #expect(probe.endCount == 0)
+            }
+        }
+    }
+
+    /// Cold start: the VoIP wake opens a no-page session, so the SDK's production gate is G1 and it would refuse to sign.
+    /// The gate is not stubbed here. With the page mounted before or after the answer, the page unlocks as before; nothing
+    /// is sent natively and the call is not ended.
+    @Test func coldStartWithTheProductionGateAtG1StaysOnThePageAndEndsNothing() async throws {
+        for resident in [true, false] {
+            try await withLateMountCall(gate: nil, mountBeforeAnswer: resident) { host, probe, callId, mount in
+                #expect(BeamioConetChatModule.nativeGate() == .g1)
+                #expect(BeamioNativeWallet.hasKey(eoa: VoiceV4FixtureGuardian.calleeEoa))
+                if !resident { mount() }
+                #expect(await Self.waitFor { probe.pageUnlockCount >= 1 }, "page unlock path")
                 try? await Task.sleep(for: .milliseconds(300))
                 #expect(probe.uplinkCount == 0)
                 #expect(probe.listenCount == 0)
                 #expect(probe.pageAcceptCount == 0)
+                #expect(probe.endCount == 0)
+                #expect(host.owns(callId: callId, sessionId: probe.ringSessionId))
             }
         }
     }
 
     @Test func repeatedAnswerAndLatePageCommandsAfterTheNativeCommitDoNothing() async throws {
-        try await withLateMountCall(trust: .confirmedNoPasscode, mountBeforeReady: false, mountBeforeAnswer: true) { host, probe, callId, _ in
+        try await withLateMountCall(mountBeforeAnswer: true) { host, probe, callId, _ in
             #expect(await Self.waitFor { probe.listenCount == 2 })
             probe.fireReady()
             #expect(await Self.waitFor { probe.uplinkCount == 1 })
@@ -1471,10 +1605,9 @@ struct VoiceV4PreconnectRejectTests {
     /// foreground. A natively accepted call is neither ended nor accepted a second time, whether the page was
     /// resident before the answer or only mounts afterwards.
     @Test func pageLossAndForegroundRecoveryNeitherEndNorResendTheNativeCall() async throws {
-        typealias Gate = VoiceV4ColdNoPasscode
+        typealias Gate = VoiceV4ColdAccept
         for resident in [true, false] {
-            try await withLateMountCall(trust: .confirmedNoPasscode, mountBeforeReady: false,
-                                        mountBeforeAnswer: resident) { host, probe, callId, mount in
+            try await withLateMountCall(mountBeforeAnswer: resident) { host, probe, callId, mount in
                 #expect(await Self.waitFor { probe.listenCount == 2 })
                 // Page lost while the call is still being set up.
                 host.pageGone()
