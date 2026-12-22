@@ -2045,6 +2045,7 @@ final class CashTreesWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegat
             let callId = body["callId"] as? String ?? ""
             let sessionId = body["sessionId"] as? String ?? ""
             DispatchQueue.main.async {
+                if VoiceV4HostCall.shared.keepsNativeAnswerFromPage(callId: callId, sessionId: sessionId) { return }
                 if VoiceV4HostCall.shared.cancelBeforeSetup(callId: callId, sessionId: sessionId) { return }
                 BeamioVoipIncomingBootstrap.shared.callKit.end(callId: callId, sessionId: sessionId)
             }
@@ -2259,8 +2260,10 @@ final class CashTreesWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegat
                 let cidOK = cid.range(of: "^[A-Za-z0-9_-]{8,128}$", options: .regularExpression) != nil
                 let valid = cidOK && !sid.isEmpty
                 if valid, (command["type"] as? String) == "endSystemCall",
-                   VoiceV4HostCall.shared.cancelOutgoingBeforeSetup(callId: cid, sessionId: sid) {
-                    // Our own outgoing call that has not connected: the local end stops the ring-back and the system call. Nothing is sent.
+                   VoiceV4HostCall.shared.keepsNativeAnswerFromPage(callId: cid, sessionId: sid)
+                    || VoiceV4HostCall.shared.cancelOutgoingBeforeSetup(callId: cid, sessionId: sid) {
+                    // A natively answered call stays as it is (H43 B2). Our own outgoing call that has not connected: the
+                    // local end stops the ring-back and the system call. Nothing is sent. Both are answered ok.
                     dispatchIOSBridgeJsonToWeb(["action": "chatModuleEvent", "event": ["type": "ack", "reqId": command["reqId"] ?? NSNull(), "ok": true]])
                     break
                 }

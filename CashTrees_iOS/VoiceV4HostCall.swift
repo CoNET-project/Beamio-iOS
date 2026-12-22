@@ -1264,6 +1264,14 @@ final class VoiceV4HostCall {
         return true
     }
 
+    /// H43 B2: web `endSystemCall` means "end a call the user has not answered". A callee call answered natively is left
+    /// alone: the page is never told of that answer, so its ring timeout still sends this. The native surfaces, the peer
+    /// and an account change still end such a call.
+    func keepsNativeAnswerFromPage(callId: String, sessionId: String) -> Bool {
+        guard let call, owns(callId: callId, sessionId: sessionId) else { return false }
+        return call.role == .callee && call.coldNative && Self.current(call.eoa)
+    }
+
     /// Web `endSystemCall` for this device's own outgoing call that has not connected: ends the ring-back and the system
     /// call once. A callee's ring is not reached here, and a connected call is left alone (`cancelBeforeSetup` checks both).
     func cancelOutgoingBeforeSetup(callId: String, sessionId: String) -> Bool {
