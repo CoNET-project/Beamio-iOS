@@ -196,7 +196,8 @@ final class VoiceV4HostCall {
         var shown = false
         var unlocked = false
         var authorized = false
-        /// H38 §7.1/§7.2: this call's accept is sent natively with no page mounted (confirmedNoPasscode only).
+        /// H38 §7.1/§7.2, H43: this call's accept is sent natively while the app is not active (confirmedNoPasscode only).
+        /// Native owns it from then on; a page, mounted or not, has no part in it.
         var coldNative = false
         let authorization = Authorization()
         var unlockRequests = Set<Int>()
@@ -333,7 +334,8 @@ final class VoiceV4HostCall {
             call.unlockRequests.removeAll()
             call.unlockInFlight = nil
             if call.generation == nil { finish(call, cause: nil) }
-        } else if call.role == .caller || call.authorized {
+        } else if call.role == .caller || (call.authorized && !call.coldNative) {
+            // H43: a natively accepted call does not depend on the page, so losing the page does not end it.
             finish(call, cause: nil)
         }
     }
@@ -698,7 +700,7 @@ final class VoiceV4HostCall {
         call.started = true
         call.generation = generation
         admitFetchedOffer(call)
-        if VoiceV4ColdNoPasscode.coldPathOpen(eoa: call.eoa, pageMounted: emit != nil) {
+        if VoiceV4ColdNoPasscode.coldPathOpen(eoa: call.eoa) {
             return acceptColdWithoutPage(call, generation: generation)
         }
         sendUnlock(call)
@@ -713,9 +715,10 @@ final class VoiceV4HostCall {
         return true
     }
 
-    /// H38 §7.1/§7.2, the only exception to the page unlock: a CallKit answer from the background with no page
-    /// mounted, on an account whose trust record is confirmedNoPasscode. Same native authorize, relay pick and accept
-    /// signing as `resume`; the page unlock ack is replaced by the trust record. Locked or unknown never gets here.
+    /// H38 §7.1/§7.2 as amended by H43, the only exception to the page unlock: a CallKit answer while the app is not
+    /// active (lock screen or background, with or without a mounted page), on an account whose trust record is
+    /// confirmedNoPasscode. Same native authorize, relay pick and accept signing as `resume`; the page unlock ack is
+    /// replaced by the trust record. Locked or unknown never gets here.
     /// Returns false (CallKit answer fails, nothing is sent) when authorization is refused.
     private func acceptColdWithoutPage(_ call: Call, generation: String) -> Bool {
         call.coldNative = true
@@ -959,7 +962,7 @@ final class VoiceV4HostCall {
                 call.pendingAccept = nil
                 guard call.authorized, Self.current(call.eoa), Self.now() < call.deadline else { return }
                 if call.coldNative {
-                    // H38: a cold native accept goes up natively only; a late page never sends a second one.
+                    // H38: a cold native accept goes up natively only; a resident or late page never sends a second one.
                     if let uplink = VoiceV4ColdNoPasscode.uplink { uplink(call.offer, pending) }
                     else { VoiceV4SilentLog.point("cold_uplink_unwired") }
                     return
@@ -1396,7 +1399,7 @@ enum VoiceV4PasscodeTrust: Equatable {
     case unknown
 }
 
-/// H38 §7.1/§7.2 cold native accept gate. Production trust is the SDK's persisted standing (0.2.12); the uplink is the
+/// H38 §7.1/§7.2 (amended by H43) native accept gate. Production trust is the SDK's persisted standing (0.2.12); the uplink is the
 /// native accept sender below. Tests replace both seams.
 enum VoiceV4ColdNoPasscode {
     /// Production: the 0.2.12 persisted standing of the account (H38 §5). Tests replace this seam.
@@ -1408,7 +1411,8 @@ enum VoiceV4ColdNoPasscode {
         case .unknown: return .unknown
         }
     }
-    /// Production: the application state at answer time. A CallKit answer from the background is not `.active`.
+    /// Production: the application state at answer time, read on the main thread (`answered` runs on the CXProvider
+    /// delegate queue, which is main). A CallKit answer from the lock screen or the background is not `.active`.
     static var appIsActive: () -> Bool = { UIApplication.shared.applicationState == .active }
     /// Production: the native voice_call_accept_v1 uplink, once per call. Nil closes the path.
     static var uplink: ((_ offer: [String: Any], _ pending: [String: Any]) -> Void)? = { offer, pending in
@@ -1419,15 +1423,15 @@ enum VoiceV4ColdNoPasscode {
         VoiceV4ColdAcceptUplink.shared.send(offer: offer, accept: accept)
     }
 
-    /// Pure decision of H38 §7.1: only confirmedNoPasscode, a background answer and no mounted page open the path.
-    static func allowsColdNativeAccept(trust: VoiceV4PasscodeTrust, pageMounted: Bool, appActive: Bool) -> Bool {
-        trust == .confirmedNoPasscode && !pageMounted && !appActive
+    /// Pure decision of H43: only confirmedNoPasscode and an answer while the app is not active open the path.
+    static func allowsColdNativeAccept(trust: VoiceV4PasscodeTrust, appActive: Bool) -> Bool {
+        trust == .confirmedNoPasscode && !appActive
     }
 
     /// The path is open only with an uplink wired and every condition met at answer time.
-    static func coldPathOpen(eoa: String, pageMounted: Bool) -> Bool {
+    static func coldPathOpen(eoa: String) -> Bool {
         guard uplink != nil else { return false }
-        return allowsColdNativeAccept(trust: trust(eoa), pageMounted: pageMounted, appActive: appIsActive())
+        return allowsColdNativeAccept(trust: trust(eoa), appActive: appIsActive())
     }
 }
 

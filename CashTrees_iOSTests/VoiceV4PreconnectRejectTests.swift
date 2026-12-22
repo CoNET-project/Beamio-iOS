@@ -843,13 +843,14 @@ struct VoiceV4PreconnectRejectTests {
         }
     }
 
-    @Test func coldNativeAcceptOpensOnlyForConfirmedNoPasscodeInTheBackgroundWithNoPage() {
+    @Test func coldNativeAcceptOpensOnlyForConfirmedNoPasscodeWhileTheAppIsNotActive() {
         typealias Gate = VoiceV4ColdNoPasscode
-        #expect(Gate.allowsColdNativeAccept(trust: .confirmedNoPasscode, pageMounted: false, appActive: false))
-        #expect(Gate.allowsColdNativeAccept(trust: .locked, pageMounted: false, appActive: false) == false)
-        #expect(Gate.allowsColdNativeAccept(trust: .unknown, pageMounted: false, appActive: false) == false)
-        #expect(Gate.allowsColdNativeAccept(trust: .confirmedNoPasscode, pageMounted: true, appActive: false) == false)
-        #expect(Gate.allowsColdNativeAccept(trust: .confirmedNoPasscode, pageMounted: false, appActive: true) == false)
+        #expect(Gate.allowsColdNativeAccept(trust: .confirmedNoPasscode, appActive: false))
+        #expect(Gate.allowsColdNativeAccept(trust: .confirmedNoPasscode, appActive: true) == false)
+        #expect(Gate.allowsColdNativeAccept(trust: .locked, appActive: false) == false)
+        #expect(Gate.allowsColdNativeAccept(trust: .locked, appActive: true) == false)
+        #expect(Gate.allowsColdNativeAccept(trust: .unknown, appActive: false) == false)
+        #expect(Gate.allowsColdNativeAccept(trust: .unknown, appActive: true) == false)
     }
 
     @Test func coldPathStaysClosedWithoutAnUplinkAndWithAnyTrustOtherThanConfirmed() {
@@ -867,14 +868,14 @@ struct VoiceV4PreconnectRejectTests {
         Gate.trust = { _ in .confirmedNoPasscode }
         // Confirmed trust in the background still needs a wired uplink.
         Gate.uplink = nil
-        #expect(Gate.coldPathOpen(eoa: eoa, pageMounted: false) == false)
+        #expect(Gate.coldPathOpen(eoa: eoa) == false)
         Gate.uplink = { _, _ in }
-        #expect(Gate.coldPathOpen(eoa: eoa, pageMounted: false))
+        #expect(Gate.coldPathOpen(eoa: eoa))
         // Locked and unknown never open it, even with an uplink.
         Gate.trust = { _ in .locked }
-        #expect(Gate.coldPathOpen(eoa: eoa, pageMounted: false) == false)
+        #expect(Gate.coldPathOpen(eoa: eoa) == false)
         Gate.trust = { _ in .unknown }
-        #expect(Gate.coldPathOpen(eoa: eoa, pageMounted: false) == false)
+        #expect(Gate.coldPathOpen(eoa: eoa) == false)
     }
 
     @Test func answerBeforeMediaShowsThePendingLabelAndStartsNoTimer() {
@@ -1148,7 +1149,7 @@ struct VoiceV4PreconnectRejectTests {
             guard let accept = pending["accept"] as? [String: Any] else { return }
             uplink.send(offer: offer, accept: accept)
         }
-        #expect(Gate.coldPathOpen(eoa: Self.callee, pageMounted: false))
+        #expect(Gate.coldPathOpen(eoa: Self.callee))
         // Native cold accept, then the late page mounts and tries to send the same accept again.
         let callId = String(repeating: "1", count: 16) + String(repeating: "2", count: 16)
         let sessionId = String(repeating: "3", count: 16) + String(repeating: "4", count: 16)
@@ -1156,6 +1157,10 @@ struct VoiceV4PreconnectRejectTests {
         let accept = Self.uplinkAccept(callId: callId, sessionId: sessionId)
         Gate.uplink?(offer, ["accept": accept])
         uplink.send(offer: offer, accept: accept)
+        // Restore before suspending: the seams are global and other suites answer calls on mounted pages.
+        Gate.trust = savedTrust
+        Gate.appIsActive = savedActive
+        Gate.uplink = savedUplink
         #expect(await Self.waitFor { probe.postCount == 1 })
         try? await Task.sleep(for: .milliseconds(200))
         #expect(probe.postCount == 1)
@@ -1171,7 +1176,16 @@ struct VoiceV4PreconnectRejectTests {
         private var pageAccepts = 0
         private var pageUnlocks = 0
         private var listens: [String: ([String: Any]) -> Void] = [:]
+        private var committed: [String: String] = [:]
+        private var ends = 0
+        private var connects = 0
         func noteUplink(_ callId: String) { lock.lock(); uplinks.append(callId); lock.unlock() }
+        func noteCommitted(_ identity: [String: String]) { lock.lock(); committed = identity; lock.unlock() }
+        func noteEnd() { lock.lock(); ends += 1; lock.unlock() }
+        func noteConnected() { lock.lock(); connects += 1; lock.unlock() }
+        var committedIdentity: [String: String] { lock.lock(); defer { lock.unlock() }; return committed }
+        var endCount: Int { lock.lock(); defer { lock.unlock() }; return ends }
+        var connectedCount: Int { lock.lock(); defer { lock.unlock() }; return connects }
         func notePageAccept() { lock.lock(); pageAccepts += 1; lock.unlock() }
         func notePageUnlock() { lock.lock(); pageUnlocks += 1; lock.unlock() }
         func noteListen(sid: String, onMessage: @escaping ([String: Any]) -> Void) {
@@ -1233,20 +1247,10 @@ struct VoiceV4PreconnectRejectTests {
     /// Answers one verified incoming call on a fresh host, with the trust seam and the uplink seam set for the case.
     /// The relay IO is stand-in: the production relay table, recorded listens, no network.
     private func withLateMountCall(trust: VoiceV4PasscodeTrust, mountBeforeReady: Bool,
+                                   mountBeforeAnswer: Bool = false, appActive: Bool = false,
                                    _ body: (VoiceV4HostCall, LateMountProbe, String, () -> Void) async throws -> Void) async throws {
         typealias Gate = VoiceV4ColdNoPasscode
-        let savedTrust = Gate.trust
-        let savedActive = Gate.appIsActive
-        let savedUplink = Gate.uplink
-        defer {
-            Gate.trust = savedTrust
-            Gate.appIsActive = savedActive
-            Gate.uplink = savedUplink
-        }
         let probe = LateMountProbe()
-        Gate.trust = { _ in trust }
-        Gate.appIsActive = { false }
-        Gate.uplink = { _, pending in probe.noteUplink(pending["callId"] as? String ?? "") }
         let callId = Self.lateMountHex32()
         let sessionId = Self.lateMountHex32()
         let eoa = VoiceV4FixtureGuardian.calleeEoa
@@ -1256,10 +1260,24 @@ struct VoiceV4PreconnectRejectTests {
         let system = VoiceV4HostCall.SystemIO(
             hasCall: { false }, isRinging: { _, _ in false },
             report: { _, _, done in done(nil) }, start: { _, _, _ in },
-            connected: { _, _, _ in }, closeSurface: { _ in }, deactivateAudio: {},
-            end: { _, _ in }, legacyEnded: { _, _ in }, mediaReceived: { _, _ in })
+            connected: { _, _, _ in probe.noteConnected() }, closeSurface: { _ in }, deactivateAudio: {},
+            end: { _, _ in probe.noteEnd() }, legacyEnded: { _, _ in probe.noteEnd() }, mediaReceived: { _, _ in })
         let audio = VoiceV4HostCall.AudioIO(start: { _ in }, stop: {}, setMuted: { _ in }, play: { _ in })
         try await VoiceHostPointerGate.run {
+            let savedTrust = Gate.trust
+            let savedActive = Gate.appIsActive
+            let savedUplink = Gate.uplink
+            defer {
+                Gate.trust = savedTrust
+                Gate.appIsActive = savedActive
+                Gate.uplink = savedUplink
+            }
+            Gate.trust = { _ in trust }
+            Gate.appIsActive = { appActive }
+            Gate.uplink = { _, pending in
+                probe.noteUplink(pending["callId"] as? String ?? "")
+                probe.noteCommitted(pending.compactMapValues { $0 as? String })
+            }
             let savedAccount = BeamioNativeAccountPointer.get()
             let host = VoiceV4HostCall(verification: VoiceV4FixtureGuardian.verification, system: system, audio: audio,
                 relayIO: { _, _ in Self.lateMountIO(probe) })
@@ -1286,12 +1304,6 @@ struct VoiceV4PreconnectRejectTests {
                     if savedAccount.isEmpty { BeamioNativeAccountPointer.clear() }
                     else { BeamioNativeAccountPointer.set(savedAccount) }
                 }
-                host.retainIncoming(offer)
-                for _ in 0..<100 where !host.owns(callId: callId, sessionId: sessionId) {
-                    try await Task.sleep(for: .milliseconds(25))
-                }
-                try #require(host.owns(callId: callId, sessionId: sessionId))
-                try #require(host.answered(callId: callId, sessionId: sessionId))
                 let mount: () -> Void = {
                     host.pageReady(eoa: eoa, emit: { payload, _ in
                         let action = payload["action"] as? String
@@ -1299,6 +1311,14 @@ struct VoiceV4PreconnectRejectTests {
                         if action == "incomingCallUnlockRequest" { probe.notePageUnlock() }
                     })
                 }
+                // H43 resident page: mounted while the call rings, before the system answer.
+                if mountBeforeAnswer { mount() }
+                host.retainIncoming(offer)
+                for _ in 0..<100 where !host.owns(callId: callId, sessionId: sessionId) {
+                    try await Task.sleep(for: .milliseconds(25))
+                }
+                try #require(host.owns(callId: callId, sessionId: sessionId))
+                try #require(host.answered(callId: callId, sessionId: sessionId))
                 try await body(host, probe, callId, mount)
             }
         }
@@ -1354,6 +1374,127 @@ struct VoiceV4PreconnectRejectTests {
             try? await Task.sleep(for: .milliseconds(300))
             #expect(probe.uplinkCount == 1)
             #expect(probe.pageAcceptCount == 0)
+        }
+    }
+
+    // MARK: - H43: the app is not active and the page is already mounted
+
+    @Test func lockedScreenAnswerWithAResidentPageGoesUpNativelyOnce() async throws {
+        try await withLateMountCall(trust: .confirmedNoPasscode, mountBeforeReady: false, mountBeforeAnswer: true) { host, probe, callId, _ in
+            #expect(await Self.waitFor { probe.listenCount == 2 })
+            probe.fireReady()
+            #expect(await Self.waitFor { probe.uplinkCount == 1 })
+            // Past the first unlock retry delay of the page path.
+            try? await Task.sleep(for: .milliseconds(1300))
+            probe.fireReady()
+            try? await Task.sleep(for: .milliseconds(200))
+            #expect(probe.uplinkCount == 1)
+            #expect(probe.listenCount == 2)
+            #expect(probe.pageUnlockCount == 0)
+            #expect(probe.pageAcceptCount == 0)
+            #expect(probe.endCount == 0)
+            #expect(host.owns(callId: callId, sessionId: probe.committedIdentity["sessionId"] ?? ""))
+            // No media yet: the call is not connected, so no call timer has started.
+            #expect(probe.connectedCount == 0)
+        }
+    }
+
+    @Test func foregroundActiveAnswerStaysOnThePageEvenWithConfirmedTrust() async throws {
+        try await withLateMountCall(trust: .confirmedNoPasscode, mountBeforeReady: false,
+                                    mountBeforeAnswer: true, appActive: true) { _, probe, _, _ in
+            #expect(await Self.waitFor { probe.pageUnlockCount >= 1 })
+            try? await Task.sleep(for: .milliseconds(300))
+            #expect(probe.uplinkCount == 0)
+            #expect(probe.listenCount == 0)
+            #expect(probe.pageAcceptCount == 0)
+        }
+    }
+
+    @Test func lockedAndUnknownTrustStayOnTheResidentPageWhileTheAppIsNotActive() async throws {
+        for trust in [VoiceV4PasscodeTrust.locked, VoiceV4PasscodeTrust.unknown] {
+            try await withLateMountCall(trust: trust, mountBeforeReady: false, mountBeforeAnswer: true) { _, probe, _, _ in
+                #expect(await Self.waitFor { probe.pageUnlockCount >= 1 })
+                try? await Task.sleep(for: .milliseconds(300))
+                #expect(probe.uplinkCount == 0)
+                #expect(probe.listenCount == 0)
+                #expect(probe.pageAcceptCount == 0)
+            }
+        }
+    }
+
+    @Test func repeatedAnswerAndLatePageCommandsAfterTheNativeCommitDoNothing() async throws {
+        try await withLateMountCall(trust: .confirmedNoPasscode, mountBeforeReady: false, mountBeforeAnswer: true) { host, probe, callId, _ in
+            #expect(await Self.waitFor { probe.listenCount == 2 })
+            probe.fireReady()
+            #expect(await Self.waitFor { probe.uplinkCount == 1 })
+            // The exact identity of the committed call, so the refusals below are not caused by a stale generation.
+            let identity = probe.committedIdentity
+            let sessionId = try #require(identity["sessionId"])
+            let generation = try #require(identity["generation"])
+            var body: [String: Any] = ["callId": callId, "sessionId": sessionId, "generation": generation,
+                                       "eoa": try #require(identity["eoa"])]
+
+            #expect(host.answered(callId: callId, sessionId: sessionId) == false)
+
+            body["reqId"] = 71
+            var resumeAcks: [[String: Any]] = []
+            var resumeContinued = false
+            host.resume(body) { ack, next in
+                resumeAcks.append(ack)
+                if next != nil { resumeContinued = true }
+                next?()
+            }
+            #expect(resumeAcks.count == 1)
+            #expect(resumeAcks.first?["ok"] as? Bool == false)
+            #expect(resumeContinued == false)
+
+            var unlock = body
+            unlock["reqId"] = 72
+            unlock["type"] = "nativeIdentityCheck"
+            var unlockAcks: [[String: Any]] = []
+            host.unlock(unlock) { unlockAcks.append($0) }
+            #expect(unlockAcks.count == 1)
+            #expect(unlockAcks.first?["ok"] as? Bool == false)
+            #expect(host.shown(body) == false)
+
+            probe.fireReady()
+            try? await Task.sleep(for: .milliseconds(300))
+            #expect(probe.uplinkCount == 1)
+            #expect(probe.listenCount == 2)
+            #expect(probe.pageAcceptCount == 0)
+            #expect(probe.endCount == 0)
+            #expect(host.owns(callId: callId, sessionId: sessionId))
+        }
+    }
+
+    /// The web content process can be killed or reloaded while the phone is locked, and again on return to the
+    /// foreground. A natively accepted call is neither ended nor accepted a second time, whether the page was
+    /// resident before the answer or only mounts afterwards.
+    @Test func pageLossAndForegroundRecoveryNeitherEndNorResendTheNativeCall() async throws {
+        typealias Gate = VoiceV4ColdNoPasscode
+        for resident in [true, false] {
+            try await withLateMountCall(trust: .confirmedNoPasscode, mountBeforeReady: false,
+                                        mountBeforeAnswer: resident) { host, probe, callId, mount in
+                #expect(await Self.waitFor { probe.listenCount == 2 })
+                // Page lost while the call is still being set up.
+                host.pageGone()
+                #expect(probe.endCount == 0)
+                // Unlocked and back in the foreground: the page mounts again.
+                Gate.appIsActive = { true }
+                mount()
+                probe.fireReady()
+                #expect(await Self.waitFor { probe.uplinkCount == 1 })
+                host.pageGone()
+                mount()
+                probe.fireReady()
+                try? await Task.sleep(for: .milliseconds(300))
+                #expect(probe.uplinkCount == 1)
+                #expect(probe.listenCount == 2)
+                #expect(probe.pageUnlockCount == 0)
+                #expect(probe.pageAcceptCount == 0)
+                #expect(probe.endCount == 0)
+                #expect(host.owns(callId: callId, sessionId: probe.committedIdentity["sessionId"] ?? ""))
+            }
         }
     }
 
