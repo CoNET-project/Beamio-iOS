@@ -1363,7 +1363,7 @@ struct VoiceV4PreconnectRejectTests {
     /// The relay IO is stand-in: the production relay table, recorded listens, no network.
     private func withLateMountCall(keys: CalleeKeys = .keyRecord, gate: BeamioConetChatModule.NativeGate? = .g2,
                                    mountBeforeAnswer: Bool = false, appActive: Bool = false,
-                                   answer: Bool = true, ttlMs: Int64 = 120_000,
+                                   answer: Bool = true, ttlMs: Int64 = 120_000, nodeTable: Bool = false,
                                    _ body: (VoiceV4HostCall, LateMountProbe, String, () -> Void) async throws -> Void) async throws {
         typealias Gate = VoiceV4ColdAccept
         let probe = LateMountProbe()
@@ -1431,6 +1431,10 @@ struct VoiceV4PreconnectRejectTests {
             try #require(verdict.passes)
                 defer {
                     host.systemReset()
+                    if nodeTable {
+                        PublicInitPath.endAccountSession()
+                        BeamioVoiceV3.RelayNodes.invalidate()
+                    }
                     BeamioNativeAccountPointer.dropRun()
                     if savedAccount.isEmpty { BeamioNativeAccountPointer.clear() }
                     else { BeamioNativeAccountPointer.set(savedAccount) }
@@ -1441,6 +1445,18 @@ struct VoiceV4PreconnectRejectTests {
                         if action == "voiceV4AcceptReady" { probe.notePageAccept() }
                         if action == "incomingCallUnlockRequest" { probe.notePageUnlock() }
                     })
+                }
+                // The callee seals its own ready only for relays the SDK node table knows (keyID of each accept relayArmor),
+                // so a case that has to reach active loads the fixture relay rows first.
+                if nodeTable {
+                    let sdkReady = await TestSupportSdkState.requireVerificationHost()
+                    try #require(sdkReady, "SDK verification host must be ready for init")
+                    let rows: [[String: Any]] = Self.fixtureRelayTable().map {
+                        ["ip": $0.ip, "domain": $0.domain, "region": "us", "armoredPublicKey": $0.armor]
+                    }
+                    let initialised = try await PublicInitPath.initAccount(eoa: eoa, reqId: 9041, nodes: rows)
+                    try #require(initialised.ready, "init must reach ready")
+                    BeamioVoiceV3.RelayNodes.invalidate()
                 }
                 // H43 resident page: mounted while the call rings, before the system answer.
                 if mountBeforeAnswer { mount() }
@@ -1624,6 +1640,8 @@ struct VoiceV4PreconnectRejectTests {
             await acceptNatively(probe)
             let other = "0x" + String(repeating: "e", count: 40)
             BeamioNativeAccountPointer.set(other)
+            BeamioNativeAccountPointer.acceptRun(other)
+            #expect(BeamioNativeAccountPointer.get() == other, "the switch took effect")
             host.pageReady(eoa: other, emit: { _, _ in })
             #expect(!host.owns(callId: callId, sessionId: probe.ringSessionId))
             #expect(probe.peerEndCount == 0)
@@ -1638,7 +1656,7 @@ struct VoiceV4PreconnectRejectTests {
     }
 
     @Test func activeNativeCallDoesNotSendThePreConnectCancel() async throws {
-        try await withLateMountCall { host, probe, callId, _ in
+        try await withLateMountCall(nodeTable: true) { host, probe, callId, _ in
             await acceptNatively(probe)
             try await announceCaller(probe, channels: ["ev", "eV"])
             #expect(await Self.waitFor(10) { probe.connectedCount == 1 }, "active")
@@ -1661,7 +1679,7 @@ struct VoiceV4PreconnectRejectTests {
     // MARK: H43 B2 — the page's endSystemCall does not end a natively answered call
 
     @Test func pageEndSystemCallLeavesANativelyAnsweredCallRunning() async throws {
-        try await withLateMountCall(mountBeforeAnswer: true) { host, probe, callId, _ in
+        try await withLateMountCall(mountBeforeAnswer: true, nodeTable: true) { host, probe, callId, _ in
             let sessionId = probe.ringSessionId
             // Answered, accept not sent yet.
             #expect(host.keepsNativeAnswerFromPage(callId: callId, sessionId: sessionId))
