@@ -1919,7 +1919,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 
 	/// Ends one leftover. No map or ringing state of a current call is touched.
 	private func endLeftoverCall(_ uuid: UUID) {
-		NSLog("[BeamioCallKit] end leftover uuid=%@", uuid.uuidString)
+		NSLog("[BeamioCallKit] end leftover")
 		reportHostEnded(uuid, reason: .failed)
 		requestTransaction(CXTransaction(action: CXEndCallAction(call: uuid))) { error in
 			if let error {

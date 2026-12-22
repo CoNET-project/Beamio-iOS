@@ -227,16 +227,32 @@ struct BeamioCallOwnershipTests {
         #expect(phone.suspends == 0)
     }
 
+    /// Reports a real incoming call on `manager` and returns its UUID, read from a mute request for this call.
+    private func reportRinging(_ manager: BeamioCallKitManager, _ phone: Phone, callId: String) async throws -> UUID {
+        manager.reportIncoming(callId: callId, handle: "Beamio", sessionId: callId, mustReportForPushKit: true)
+        // The booking is one main-queue turn later.
+        await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+        manager.requestMuted(callId: callId, sessionId: callId, muted: false)
+        return try #require(phone.mutedUUIDs.first)
+    }
+
+    /// The report is real. It is ended only once the system lists it, and the case waits until it is gone, so no
+    /// ringing call is left for later cases.
+    private func endRinging(_ manager: BeamioCallKitManager, callId: String, uuid: UUID) async throws {
+        let system = CXCallObserver()
+        func listedLive() -> Bool { system.calls.contains { $0.uuid == uuid && !$0.hasEnded } }
+        for _ in 0..<200 where !listedLive() { try await Task.sleep(for: .milliseconds(10)) }
+        manager.end(callId: callId, sessionId: callId)
+        for _ in 0..<500 where listedLive() { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(!listedLive())
+    }
+
     /// A call this process has just reported, still ringing, is not a leftover.
     @Test func ownRingingCallSurvivesTheStartPass() async throws {
         let phone = Phone()
         let manager = phone.manager()
         let callId = newCallId()
-        manager.reportIncoming(callId: callId, handle: "Beamio", sessionId: callId, mustReportForPushKit: true)
-        // The booking is one main-queue turn later; the UUID is read from a mute request for this call.
-        await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
-        manager.requestMuted(callId: callId, sessionId: callId, muted: false)
-        let uuid = try #require(phone.mutedUUIDs.first)
+        let uuid = try await reportRinging(manager, phone, callId: callId)
         #expect(BeamioCallUUID.hasPrefix(uuid))
 
         phone.calls = [ListedCall(uuid: uuid, hasConnected: false)]
@@ -244,14 +260,32 @@ struct BeamioCallOwnershipTests {
         _ = manager.clearGhostStickyBlockingNewReport(reason: "ringing", incomingCallId: callId, incomingSessionId: callId)
         #expect(phone.endedUUIDs.isEmpty)
 
-        // The report is real. It is ended only once the system lists it, and the case waits until it is gone, so no
-        // ringing call is left for later cases.
-        let system = CXCallObserver()
-        func listedLive() -> Bool { system.calls.contains { $0.uuid == uuid && !$0.hasEnded } }
-        for _ in 0..<200 where !listedLive() { try await Task.sleep(for: .milliseconds(10)) }
-        manager.end(callId: callId, sessionId: callId)
-        for _ in 0..<500 where listedLive() { try await Task.sleep(for: .milliseconds(10)) }
-        #expect(!listedLive())
+        try await endRinging(manager, callId: callId, uuid: uuid)
+    }
+
+    /// The CXEnd of a leftover leaves another, ringing call alone: its ringing snapshot stays and nothing is sent.
+    @Test func endingALeftoverKeepsTheRingingCallAndSendsNothing() async throws {
+        let phone = Phone()
+        let manager = phone.manager()
+        var sent: [String] = []
+        manager.onAction = { action, _, _ in sent.append(action) }
+        let callId = newCallId()
+        let uuid = try await reportRinging(manager, phone, callId: callId)
+        // With no system call listed, the published busy snapshot shows the ringing snapshot as its ghost.
+        for _ in 0..<500 where phone.busy?.ghost == nil { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(phone.busy?.ghost != nil)
+
+        let old = earlierCall()
+        phone.calls = [old]
+        manager.provider(CXProvider(configuration: CXProviderConfiguration()), perform: CXEndCallAction(call: old.uuid))
+        // Ending the leftover itself publishes the busy snapshot again, from the state the action left.
+        _ = manager.clearGhostStickyBlockingNewReport(reason: "republish")
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(phone.busy?.ghost != nil, "the ringing call keeps its snapshot")
+        #expect(sent.isEmpty, "no decline and no end is sent")
+
+        phone.calls = []
+        try await endRinging(manager, callId: callId, uuid: uuid)
     }
 
     /// The foreground handler lives in a view, so its branch is checked in the source.
