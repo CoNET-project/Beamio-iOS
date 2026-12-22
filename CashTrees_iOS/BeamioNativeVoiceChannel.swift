@@ -527,6 +527,16 @@ final class BeamioNativeVoiceChannel: NSObject {
 		}
 	}
 
+	/// The V4 peer camera switch. It takes the same queue-then-main path as the pictures above and below, so a
+	/// picture queued before an "off" cannot repaint the screen after it.
+	func deliverV4PeerVideo(enabled: Bool) {
+		queue.async { [weak self] in
+			guard let self else { return }
+			let on = self.onPeerVideoEnabled
+			DispatchQueue.main.async { on?(enabled) }
+		}
+	}
+
 	func deliverV4Video(_ payload: Data) {
 		queue.async { [weak self] in
 			guard let self, let image = Self.decodeWireVideo(payload)?.image else { return }

@@ -344,12 +344,18 @@ final class VoiceV4RelayTransport {
         outgoing.forEach(probe)
     }
 
-    func sendMedia(_ payload: Data, kind: UInt8, captureMs: Int64? = nil) {
+    /// The local camera switch. Control frames share the audio channel, and two audio frames in flight already
+    /// reach the default control limit, so the switch uses the audio limit instead of being dropped.
+    func sendVideoSwitch(_ payload: Data) {
+        sendMedia(payload, kind: 2, inFlightLimit: 8)
+    }
+
+    func sendMedia(_ payload: Data, kind: UInt8, captureMs: Int64? = nil, inFlightLimit: Int? = nil) {
         guard kind <= 2 else { return }
         DispatchQueue.main.async { [weak self] in
             guard let self, self.running, self.announcedActive else { return }
             let channel = self.outgoing[kind == 2 ? 0 : Int(kind)]
-            let limit = kind == 0 ? 8 : 2
+            let limit = inFlightLimit ?? (kind == 0 ? 8 : 2)
             guard let target = self.destinations[channel], self.mediaInFlight[channel, default: 0] < limit,
                   let literal = self.session.sealMedia(payload, kind: kind, channel: channel, nowMs: captureMs ?? Self.now())
             else { return }

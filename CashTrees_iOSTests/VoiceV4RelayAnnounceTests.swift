@@ -1189,6 +1189,53 @@ struct VoiceV4RelayAnnounceTests {
         }
     }
 
+    /// Media preparations that stay open until released, so their frames stay in flight.
+    private final class HeldPreparations: @unchecked Sendable {
+        private let lock = NSLock()
+        private var waiting: [(String?) -> Void] = []
+        private var total = 0
+        var count: Int { lock.lock(); defer { lock.unlock() }; return total }
+        func hold(_ done: @escaping (String?) -> Void) { lock.lock(); waiting.append(done); total += 1; lock.unlock() }
+        func releaseAll() { lock.lock(); let all = waiting; waiting = []; lock.unlock(); all.forEach { $0(nil) } }
+    }
+
+    /// H44: two audio frames in flight fill the default control limit; the camera switch still leaves.
+    @Test func videoSwitchLeavesWhileAudioFramesAreInFlight() async throws {
+        try await VoiceV4FixtureGuardian.withInstalledAsync {
+            let (offer, accept) = try fixture()
+            let calleeEoa = try #require(accept["from"] as? String)
+            let evArmor = try #require((accept["ev"] as? [String: Any])?["relayArmor"] as? String)
+            try await withRealCalleeG2(calleeEoa: calleeEoa, armor: evArmor, reqId: 9044) {
+                let rtSession = try #require(VoiceV4RuntimeSession(role: .callee, offer: offer, accept: accept,
+                    eoa: calleeEoa, generation: String(repeating: "e", count: 32), nowMs: Self.nowMs,
+                    verification: VoiceV4FixtureGuardian.verification))
+                let ids = try await calleeListenIds()
+                let table = try fixtureCalleeTable(offer, accept)
+                let link = LinkBox()
+                link.routes = table.routes
+                link.mediaEntries = table.routes + [relay("ENTRY-1")]
+                let held = HeldPreparations()
+                var io = linkIO(link)
+                io.prepareMedia = { _, _, done in held.hold(done) }
+                let events = EventBox()
+                let transport = VoiceV4RelayTransport(session: rtSession, deadlineMs: realNowMs() + 120_000,
+                    io: io, listenPick: table.listenPick) { events.append($0) }
+                transport.start()
+                defer { held.releaseAll(); transport.stop() }
+                #expect(await waitUntil(seconds: 10) { link.listens.count == 2 })
+                #expect(try await driveCalleeActive(link: link, events: events, ids: ids, offer: offer, accept: accept))
+
+                transport.sendMedia(Data([1]), kind: 0)
+                transport.sendMedia(Data([2]), kind: 0)
+                #expect(await waitUntil(seconds: 3) { held.count == 2 })
+                transport.sendMedia(Data([3]), kind: 2)
+                #expect(await waitUntil(seconds: 1) { held.count > 2 } == false)
+                transport.sendVideoSwitch(Data([4]))
+                #expect(await waitUntil(seconds: 3) { held.count == 3 })
+            }
+        }
+    }
+
     private func fixtureCalleeTable(_ offer: [String: Any], _ accept: [String: Any]) throws -> (routes: [BeamioVoiceV3.Relay], listenPick: [String: String]) {
         let cv = try #require(offer["cv"] as? [String: Any])
         let cV = try #require(offer["cV"] as? [String: Any])

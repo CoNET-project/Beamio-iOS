@@ -128,6 +128,16 @@ final class VoiceV4HostCall {
         /// Page event for an outcome the page must show (callRejected, callBusy, callTimedOut). Goes through the page
         /// bridge only, so no CallKit or uplink side effect.
         var outcomeEvent: (String, String, String) -> Void = { BeamioVoipIncomingBootstrap.shared.emitToWeb($0, callId: $1, sessionId: $2) }
+        /// The peer's camera switch, on the same ordered path as the pictures.
+        var peerVideo: (Bool) -> Void = { BeamioNativeVoiceChannel.shared.deliverV4PeerVideo(enabled: $0) }
+        /// One decoded BV01 picture of the peer.
+        var decodedVideo: (UIImage) -> Void = { BeamioNativeVoiceChannel.shared.deliverV4DecodedVideo($0) }
+        /// The local camera switch: one unsigned kind=2 control text on this call's transport.
+        var videoControl: (VoiceV4RelayTransport?, String) -> Void = { $0?.sendVideoSwitch(Data($1.utf8)) }
+        /// Delay (ms) before a repeated camera-off control.
+        var repeatLater: (Int, @escaping () -> Void) -> Void = { ms, work in
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(ms), execute: work)
+        }
         var mediaReceived: (UInt8, Data) -> Void
 
         static let callKit = SystemIO(
@@ -207,6 +217,12 @@ final class VoiceV4HostCall {
         var transport: VoiceV4RelayTransport?
         var bv01Sender: BeamioVoiceBV01VideoSender?
         var bv01Receiver: BeamioVoiceBV01VideoReceiver?
+        /// Peer camera state of this call only.
+        var peerVideoGate = BeamioPeerVideoGate()
+        /// Moves on every applied peer "camera off": a picture decoded for an earlier value is not shown.
+        var peerVideoEpoch = 0
+        /// Moves on every local camera switch: a pending "off" repeat of an earlier value is not sent.
+        var localVideoGeneration = 0
         var opus: VoiceV4OpusMediaBridge?
         var opusPump: DispatchSourceTimer?
         /// Inbound audio routing (addendum rx-tx-decouple, rule 6). Receive depends on local Opus readiness, not the send mode.
@@ -973,7 +989,7 @@ final class VoiceV4HostCall {
                 self.send(pending)
             }) { [weak self, weak call] event in
                 guard let self, let call, self.call === call else { return }
-                self.receive(event, for: call)
+                self.receive(event, callId: call.callId, sessionId: call.sessionId)
             }
         call.transport = transport
         makeAudioReorder()
@@ -1012,6 +1028,12 @@ final class VoiceV4HostCall {
             guard let self, let call else { return }
             self.sendCaptured(payload, call: call)
         }
+    }
+
+    /// One event from the transport of the call named here. An event of any other call is ignored.
+    func receive(_ event: VoiceV4RelayTransport.Event, callId: String, sessionId: String) {
+        guard let call, owns(callId: callId, sessionId: sessionId) else { return }
+        receive(event, for: call)
     }
 
     private func receive(_ event: VoiceV4RelayTransport.Event, for call: Call) {
@@ -1055,16 +1077,24 @@ final class VoiceV4HostCall {
                     // Sent before the source switch and arrived late: dropped, no source or buffer change.
                     audioReorder?.markNonAudio(sequence: sequence)
                 }
+            } else if kind == 1, !call.peerVideoGate.accept(frameMs: Int64(clamping: captureMs)) {
+                // Captured at or before the peer's "camera off": a late picture, dropped before any decode.
+                return
             } else if kind == 1, VoiceV4VideoFrameRule.isBV01(payload) {
                 receiveBV01(payload, call: call)
             } else {
                 system.mediaReceived(kind, payload)
             }
         case .unsignedControl(let text):
-            guard call.active, call.opus != nil else { return }
+            guard call.active else { return }
             let admission = BeamioVoiceV4.admitUnsignedMediaControl(text: text, callId: call.callId,
                 sessionId: call.sessionId, peerFrom: call.peer, active: true, nowMs: VoiceV4OpusMediaBridge.wallMs())
             guard case .accepted(let type) = admission else { return }
+            if type == "voice_video_enable_v1" || type == "voice_video_disable_v1" {
+                applyPeerVideo(text, enabled: type == "voice_video_enable_v1", call: call)
+                return
+            }
+            guard call.opus != nil else { return }
             if type == "voice_video_pli_v1" {
                 // The peer lost sync on our BV01 stream: the next frame becomes a keyframe (rate-limited in the SDK).
                 let sender = call.bv01Sender
@@ -1227,6 +1257,7 @@ final class VoiceV4HostCall {
         let from = call.eoa
         let atMs = VoiceV4OpusMediaBridge.wallMs()
         let packet = [UInt8](payload)
+        let epoch = call.peerVideoEpoch
         Self.bv01RxQueue.async {
             let pictures = rx.ingest(packet: packet, callId: callId, direction: "peer", atMs: atMs)
             let pliText = rx.takePliControlIfAllowed(callId: callId, sessionId: sessionId, from: from, nowMs: atMs)
@@ -1239,8 +1270,46 @@ final class VoiceV4HostCall {
             }
             DispatchQueue.main.async { [weak self, weak call] in
                 guard let self, let call, !call.finished, self.call === call else { return }
-                for image in images { BeamioNativeVoiceChannel.shared.deliverV4DecodedVideo(image) }
+                guard call.peerVideoEpoch == epoch else { return }
+                for image in images { self.system.decodedVideo(image) }
                 VoiceV4BV01Control.forward(pliText) { self.sendControl($0, call: call) }
+            }
+        }
+    }
+
+    /// An admitted peer camera switch. "Off" drops pictures still in decode and the held BV01 frames at once.
+    private func applyPeerVideo(_ text: String, enabled: Bool, call: Call) {
+        let object = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any]
+        let at = ((object?["at"] ?? object?["timestamp"]) as? NSNumber)?.int64Value ?? 0
+        guard call.peerVideoGate.apply(enable: enabled, timestamp: at) else { return }
+        if !enabled {
+            call.peerVideoEpoch += 1
+            call.bv01Receiver = nil
+        }
+        system.peerVideo(enabled)
+    }
+
+    /// The local camera was switched on or off. Only a connected V4 call tells its peer. "Off" is sent three times
+    /// with one `at`; a later switch, the end of the call or the next call cancels the repeats not yet sent.
+    func localVideoChanged(enabled: Bool) {
+        guard let call, call.active, !call.finished, Self.current(call.eoa) else { return }
+        call.localVideoGeneration += 1
+        let generation = call.localVideoGeneration
+        var object: [String: Any] = [
+            "type": enabled ? "voice_video_enable_v1" : "voice_video_disable_v1",
+            "callId": call.callId, "sessionId": call.sessionId, "from": call.eoa,
+            "at": VoiceV4OpusMediaBridge.wallMs(),
+        ]
+        if enabled { object["v"] = call.opus?.media.videoUsesBV01 == true ? 3 : 2 }
+        guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]) else { return }
+        let text = String(decoding: data, as: UTF8.self)
+        system.videoControl(call.transport, text)
+        guard !enabled else { return }
+        for delay in BeamioPeerVideoGate.offRepeatMs where delay > 0 {
+            system.repeatLater(delay) { [weak self, weak call] in
+                guard let self, let call, self.call === call, !call.finished,
+                      call.localVideoGeneration == generation else { return }
+                self.system.videoControl(call.transport, text)
             }
         }
     }

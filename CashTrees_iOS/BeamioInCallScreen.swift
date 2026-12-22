@@ -762,6 +762,7 @@ final class BeamioInCallScreenModel: ObservableObject {
 					self.localVideoOn = true
 					self.videoError = nil
 					BeamioNativeVoiceChannel.shared.sendVideoEnableControl(enabled: true)
+					VoiceV4HostCall.shared.localVideoChanged(enabled: true)
 					BeamioVoipIncomingBootstrap.shared.emitToWeb(
 						"localVideoStarted",
 						callId: cid,
@@ -794,6 +795,7 @@ final class BeamioInCallScreenModel: ObservableObject {
 		guard wasOn else { return }
 		if sendControl {
 			BeamioNativeVoiceChannel.shared.sendVideoEnableControl(enabled: false)
+			VoiceV4HostCall.shared.localVideoChanged(enabled: false)
 		}
 		if emitBridge, !callId.isEmpty {
 			BeamioVoipIncomingBootstrap.shared.emitToWeb(

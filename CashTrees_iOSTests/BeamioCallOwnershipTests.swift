@@ -15,7 +15,7 @@ struct BeamioCallOwnershipTests {
         var hasEnded = false
     }
 
-    private final class Phone {
+    @MainActor private final class Phone {
         var calls: [ListedCall] = []
         var actions: [CXAction] = []
         var suspends = 0
