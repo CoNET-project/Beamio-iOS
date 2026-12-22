@@ -358,7 +358,18 @@ final class VoiceV4RelayTransport {
 
     func sendMedia(_ payload: Data, kind: UInt8, captureMs: Int64? = nil, inFlightLimit: Int? = nil) {
         guard kind <= 2 else { return }
-        DispatchQueue.main.async { [weak self] in
+        let work = mediaWork(payload, kind: kind, captureMs: captureMs, inFlightLimit: inFlightLimit)
+        DispatchQueue.main.async { work() }
+    }
+
+    /// Captured audio. A caller already on main seals and dispatches in its own turn instead of queuing on main again.
+    func sendCapturedAudio(_ payload: Data, captureMs: Int64? = nil) {
+        guard Thread.isMainThread else { return sendMedia(payload, kind: 0, captureMs: captureMs) }
+        mediaWork(payload, kind: 0, captureMs: captureMs, inFlightLimit: nil)()
+    }
+
+    private func mediaWork(_ payload: Data, kind: UInt8, captureMs: Int64?, inFlightLimit: Int?) -> () -> Void {
+        return { [weak self] in
             guard let self, self.running, self.announcedActive else { return }
             let channel = self.outgoing[kind == 2 ? 0 : Int(kind)]
             let limit = inFlightLimit ?? (kind == 0 ? 8 : 2)

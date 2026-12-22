@@ -193,10 +193,13 @@ final class VoiceV4HostCall {
         let stop: () -> Void
         let setMuted: (Bool) -> Void
         let play: (Data) -> Void
+        /// Tells capture how to cut: true while this call sends Opus.
+        var setOpusActive: (@escaping () -> Bool) -> Void = { _ in }
 
         static func device() -> Self {
             let audio = VoiceV4Audio()
-            return Self(start: audio.start, stop: audio.stop, setMuted: audio.setMuted, play: audio.play)
+            return Self(start: audio.start, stop: audio.stop, setMuted: audio.setMuted, play: audio.play,
+                        setOpusActive: audio.setOpusActive)
         }
     }
 
@@ -1048,6 +1051,10 @@ final class VoiceV4HostCall {
 
     private func startAudio() {
         guard let call, call.active, Self.current(call.eoa), audioGate.claimStart(callActive: call.active) else { return }
+        audio.setOpusActive { [weak self, weak call] in
+            guard let self, let call, let bridge = call.opus else { return false }
+            return self.captureRoute(bridge) == .bopu
+        }
         audio.start { [weak self, weak call] payload in
             guard let self, let call else { return }
             self.sendCaptured(payload, call: call)
@@ -1142,26 +1149,31 @@ final class VoiceV4HostCall {
 
     private func sendCaptured(_ payload: Data, call: Call) {
         guard let bridge = call.opus else {
-            call.transport?.sendMedia(payload, kind: 0)
+            call.transport?.sendCapturedAudio(payload)
             return
         }
-        _ = bridge.media.frameBoundary()
+        let route = captureRoute(bridge)
         VoiceV4HostCall.setBV01Send(bridge.media.videoUsesBV01)
-        guard VoiceV4OpusMediaBridge.captureRoute(bopuCommitted: bridge.media.audioUsesBOPU,
-                                                  muted: captureMuted) == .bopu else {
+        guard route == .bopu else {
             bridge.resetTimeline()
-            call.transport?.sendMedia(payload, kind: 0)
+            call.transport?.sendCapturedAudio(payload)
             return
         }
         let pcm = VoiceV4OpusMediaBridge.samples(
             fromLittleEndian: payload.dropFirst(VoiceV4OpusMediaBridge.bpcmHeaderBytes))
         do {
             for frame in try bridge.encodeCapture(pcm) {
-                call.transport?.sendMedia(frame.container, kind: 0, captureMs: Int64(frame.tickMs))
+                call.transport?.sendCapturedAudio(frame.container, captureMs: Int64(frame.tickMs))
             }
         } catch {
             opusFailed(bridge, call: call)
         }
+    }
+
+    /// Commits a pending codec switch at this frame boundary and returns the route of captured audio.
+    private func captureRoute(_ bridge: VoiceV4OpusMediaBridge) -> VoiceV4OpusMediaBridge.Route {
+        _ = bridge.media.frameBoundary()
+        return VoiceV4OpusMediaBridge.captureRoute(bopuCommitted: bridge.media.audioUsesBOPU, muted: captureMuted)
     }
 
     private func makeAudioReorder() {

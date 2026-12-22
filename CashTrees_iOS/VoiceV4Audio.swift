@@ -59,6 +59,96 @@ enum VoiceV4InAppAudioPolicy {
     }
 }
 
+/// Cuts captured PCM into send packets. No audio hardware: the clock and the wake-up are injected.
+///
+/// BPCM keeps 160 ms packets, sent as soon as they are full. While Opus is active each packet is one 60 ms frame and
+/// frames leave at least one interval apart, so a capture callback that carries several frames does not send them
+/// as a burst. Samples that do not fill a packet stay for the next one, also across a BPCM/Opus switch.
+final class VoiceV4CaptureFramer {
+    static let bpcmPacketBytes = 5_120
+    static let opusFrameBytes = 1_920
+    static let opusIntervalMs: UInt64 = 60
+    /// More whole frames than this waiting are sent at once, so the added delay stays bounded.
+    static let maxPendingOpusFrames = 3
+
+    /// Asked before every packet is cut.
+    var opusActive: () -> Bool = { false }
+    /// Raw PCM of one packet, without a header.
+    var emit: (Data) -> Void = { _ in }
+    private(set) var buffered = Data()
+
+    private let nowMs: () -> UInt64
+    private let wake: (Int, @escaping () -> Void) -> Void
+    /// Earliest time of the next Opus frame.
+    private var dueMs: UInt64 = 0
+    /// A full frame is held for `dueMs`: the next due time follows the schedule, not the send time.
+    private var holding = false
+    private var wakePending = false
+    /// Moves on `reset`: a wake-up booked before it does nothing.
+    private var epoch = 0
+
+    init(nowMs: @escaping () -> UInt64 = { DispatchTime.now().uptimeNanoseconds / 1_000_000 },
+         wake: @escaping (Int, @escaping () -> Void) -> Void = { ms, work in
+             DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(ms), execute: work)
+         }) {
+        self.nowMs = nowMs
+        self.wake = wake
+    }
+
+    func append(_ pcm: Data) {
+        buffered.append(pcm)
+        drain()
+    }
+
+    /// Drops the remainder and any booked wake-up (mute, stop).
+    func reset() {
+        epoch += 1
+        buffered.removeAll()
+        dueMs = 0
+        holding = false
+        wakePending = false
+    }
+
+    private func drain() {
+        let current = epoch
+        while current == epoch {
+            let opus = opusActive()
+            let size = opus ? Self.opusFrameBytes : Self.bpcmPacketBytes
+            guard buffered.count >= size else {
+                holding = false
+                return
+            }
+            if opus {
+                let now = nowMs()
+                if now >= dueMs {
+                    // A late timer does not add up; a frame that arrived late starts a new schedule.
+                    let onSchedule = holding && now - dueMs < Self.opusIntervalMs
+                    dueMs = (onSchedule ? dueMs : now) + Self.opusIntervalMs
+                } else if buffered.count <= Self.maxPendingOpusFrames * size {
+                    holding = true
+                    bookWake(after: Int(dueMs - now))
+                    return
+                }
+                holding = false
+            }
+            let packet = Data(buffered.prefix(size))
+            buffered.removeFirst(size)
+            emit(packet)
+        }
+    }
+
+    private func bookWake(after ms: Int) {
+        guard !wakePending else { return }
+        wakePending = true
+        let current = epoch
+        wake(ms) { [weak self] in
+            guard let self, self.epoch == current else { return }
+            self.wakePending = false
+            self.drain()
+        }
+    }
+}
+
 /// BPCM is shared with the PWA. CallKit owns AVAudioSession activation for the CallKit path.
 /// The in-app answer path activates the same session with the same category (see `configureAndActivateCallSession`).
 final class VoiceV4Audio {
@@ -83,7 +173,6 @@ final class VoiceV4Audio {
     }
 
     private static let rate = 16_000
-    private static let packetBytes = 5_120
     private static let pcm = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000,
                                            channels: 1, interleaved: true)!
     private static let playback = AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1)!
@@ -92,7 +181,9 @@ final class VoiceV4Audio {
     private var player: AVAudioPlayerNode?
     private var routeObserver: NSObjectProtocol?
     private var keepalive: DispatchSourceTimer?
-    private var outgoing = Data()
+    private let framer = VoiceV4CaptureFramer()
+    /// True while the call sends Opus. Set by the host; it stays across a capture restart.
+    private var opusActive: () -> Bool = { false }
     private var playbackFrames = 0
     private var generation = UUID()
     private var muted = false
@@ -101,6 +192,8 @@ final class VoiceV4Audio {
     func start(emit: @escaping (Data) -> Void) {
         guard engine == nil else { return }
         self.emit = emit
+        framer.opusActive = { [weak self] in self?.opusActive() ?? false }
+        framer.emit = { [weak self] pcm in self?.emit?(Self.wire(pcm)) }
         let engine = AVAudioEngine()
         let player = AVAudioPlayerNode()
         let input = engine.inputNode
@@ -161,7 +254,7 @@ final class VoiceV4Audio {
         engine?.stop()
         engine = nil
         player = nil
-        outgoing.removeAll()
+        framer.reset()
         playbackFrames = 0
         heldBlocks = []
         heldFrames = 0
@@ -172,7 +265,11 @@ final class VoiceV4Audio {
 
     func setMuted(_ value: Bool) {
         muted = value
-        if value { outgoing.removeAll() }
+        if value { framer.reset() }
+    }
+
+    func setOpusActive(_ active: @escaping () -> Bool) {
+        opusActive = active
     }
 
     private let prefillFrames = 3840
@@ -238,11 +335,7 @@ final class VoiceV4Audio {
 
     private func capture(_ pcm: Data, generation: UUID) {
         guard self.generation == generation, !muted else { return }
-        outgoing.append(pcm)
-        while outgoing.count >= Self.packetBytes {
-            emit?(Self.wire(Data(outgoing.prefix(Self.packetBytes))))
-            outgoing.removeFirst(Self.packetBytes)
-        }
+        framer.append(pcm)
     }
 
     static func wire(_ pcm: Data, rate sampleRate: Int = VoiceV4Audio.rate) -> Data {
