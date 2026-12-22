@@ -1187,11 +1187,8 @@ final class VoiceV4HostCall {
         }
     }
 
-    private func sendControl(_ text: String, call: Call) {
-        call.transport?.sendMedia(Data(text.utf8), kind: 2)
-    }
-
-    /// Caps and keyframe requests take their own in-flight limit, as the camera switch does (clause 第七十一款 ①).
+    /// Capability announces (including the audio codec degrade notice) and keyframe requests take their own in-flight
+    /// limit, as the camera switch does (clause 第七十一款 ①).
     private func sendCapsOrPli(_ text: String, call: Call) {
         call.transport?.sendControl(Data(text.utf8))
     }
@@ -1199,7 +1196,7 @@ final class VoiceV4HostCall {
     private func opusFailed(_ bridge: VoiceV4OpusMediaBridge, call: Call) {
         call.opusFailed = true
         if let text = bridge.media.localAudioCodecFailed(nowMs: VoiceV4OpusMediaBridge.wallMs()) {
-            sendControl(text, call: call)
+            sendCapsOrPli(text, call: call)
         }
     }
 
@@ -1304,7 +1301,7 @@ final class VoiceV4HostCall {
     private static let bv01RxQueue = DispatchQueue(label: "beamio.voice.v4.bv01.rx")
 
     /// BV01 receive (r3c): the SDK reassembles and decodes on `bv01RxQueue`, never on the main queue that carries audio.
-    /// Pictures and the keyframe request return to main; the request goes out through `sendControl`.
+    /// Pictures and the keyframe request return to main; the request goes out through `sendCapsOrPli`.
     private func receiveBV01(_ payload: Data, call: Call) {
         let rx = call.bv01Receiver ?? BeamioVoiceBV01VideoReceiver()
         call.bv01Receiver = rx
