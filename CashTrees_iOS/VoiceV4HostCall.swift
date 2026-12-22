@@ -1129,7 +1129,7 @@ final class VoiceV4HostCall {
             guard type == "voice_media_caps_v1" else { return }
             if let reply = call.opus?.media.applyPeerCaps(text, peerFrom: call.peer,
                                                           nowMs: VoiceV4OpusMediaBridge.wallMs()) {
-                sendControl(reply, call: call)
+                sendCapsOrPli(reply, call: call)
             }
         case .nonAudio(let sequence):
             audioReorder?.markNonAudio(sequence: sequence)
@@ -1179,6 +1179,11 @@ final class VoiceV4HostCall {
         call.transport?.sendMedia(Data(text.utf8), kind: 2)
     }
 
+    /// Caps and keyframe requests take their own in-flight limit, as the camera switch does (clause 第七十一款 ①).
+    private func sendCapsOrPli(_ text: String, call: Call) {
+        call.transport?.sendControl(Data(text.utf8))
+    }
+
     private func opusFailed(_ bridge: VoiceV4OpusMediaBridge, call: Call) {
         call.opusFailed = true
         if let text = bridge.media.localAudioCodecFailed(nowMs: VoiceV4OpusMediaBridge.wallMs()) {
@@ -1202,7 +1207,7 @@ final class VoiceV4HostCall {
         timer.setEventHandler { [weak self, weak call] in
             guard let self, let call, !call.finished, let bridge = call.opus else { return }
             if let text = bridge.media.capsDue(nowMs: VoiceV4OpusMediaBridge.wallMs()) {
-                self.sendControl(text, call: call)
+                self.sendCapsOrPli(text, call: call)
             }
             do {
                 // The pump runs on the playout clock. While the PCM route is the source, its output is discarded,
@@ -1311,7 +1316,7 @@ final class VoiceV4HostCall {
                 guard let self, let call, !call.finished, self.call === call else { return }
                 guard call.peerVideoEpoch == epoch else { return }
                 for image in images { self.system.decodedVideo(image) }
-                VoiceV4BV01Control.forward(pliText) { self.sendControl($0, call: call) }
+                VoiceV4BV01Control.forward(pliText) { self.sendCapsOrPli($0, call: call) }
             }
         }
     }

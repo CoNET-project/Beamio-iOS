@@ -350,6 +350,12 @@ final class VoiceV4RelayTransport {
         sendMedia(payload, kind: 2, inFlightLimit: 8)
     }
 
+    /// Capability announces and keyframe requests share the audio channel too. With two audio frames in flight the
+    /// default control limit (2) would drop them, so they take the same independent limit as the camera switch.
+    func sendControl(_ payload: Data) {
+        sendMedia(payload, kind: 2, inFlightLimit: 8)
+    }
+
     func sendMedia(_ payload: Data, kind: UInt8, captureMs: Int64? = nil, inFlightLimit: Int? = nil) {
         guard kind <= 2 else { return }
         DispatchQueue.main.async { [weak self] in
