@@ -1403,6 +1403,8 @@ struct VoiceV4PreconnectRejectTests {
                 BeamioNativeAccountPointer.set(eoa)
                 BeamioNativeAccountPointer.acceptRun(eoa)
                 let fixtureStore = BeamioNativeWallet.keyStore
+                // The device node table is shared by every case; a `nodeTable` case puts it back.
+                let savedRoster = BeamioChatPgpKeychain.loadSiNodes()
                 defer {
                     BeamioCipherUnlock.clear()
                     BeamioNativeWallet.keyStore = fixtureStore
@@ -1431,10 +1433,7 @@ struct VoiceV4PreconnectRejectTests {
             try #require(verdict.passes)
                 defer {
                     host.systemReset()
-                    if nodeTable {
-                        PublicInitPath.endAccountSession()
-                        BeamioVoiceV3.RelayNodes.invalidate()
-                    }
+                    if nodeTable { Self.endNodeTableSession(eoa: eoa, restoring: savedRoster) }
                     BeamioNativeAccountPointer.dropRun()
                     if savedAccount.isEmpty { BeamioNativeAccountPointer.clear() }
                     else { BeamioNativeAccountPointer.set(savedAccount) }
@@ -1470,6 +1469,23 @@ struct VoiceV4PreconnectRejectTests {
                 try await body(host, probe, callId, mount)
             }
         }
+    }
+
+    /// Undoes `initAccount`: the module session it made ready (left alone, later cases read the production gate as G2),
+    /// the passcode session and account pointer, the device node table and the relay cache.
+    private static func endNodeTableSession(eoa: String, restoring roster: [BeamioChatPgpKeychain.SiNode]) {
+        BeamioConetChatModule.destroy()
+        PublicInitPath.endAccountSession()
+        if roster.isEmpty, let folder = BeamioInboxFile.folder {
+            try? FileManager.default.removeItem(at: folder.appendingPathComponent("si_roster_v1.json"))
+        }
+        // With no rows this stores nothing and only drops the SDK's cached table.
+        BeamioChatPgpKeychain.storeChainRoster(nodes: roster, mailboxIp: nil)
+        BeamioVoiceV3.RelayNodes.invalidate()
+        #expect(BeamioChatPgpKeychain.loadSiNodes() == roster, "the node table is back")
+        BeamioNativeAccountPointer.set(eoa)
+        BeamioNativeAccountPointer.acceptRun(eoa)
+        #expect(BeamioConetChatModule.nativeGate() == .g1, "no ready session is left for later cases")
     }
 
     /// The fixture's own relay rows (test-only synthetic nodes), read the way the fixture guardian reads them.
