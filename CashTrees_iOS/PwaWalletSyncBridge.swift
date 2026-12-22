@@ -47,7 +47,7 @@ final class PwaWalletSyncNotWiredEngine: PwaWalletSyncEngine {
     }
 }
 
-enum PwaWalletSyncBridge {
+nonisolated enum PwaWalletSyncBridge {
     static let syncCommand = "pwaWalletSync"
     static let prereadCommand = "nativeMnemonicPreread"
 

@@ -5,7 +5,7 @@
 
 import Foundation
 
-enum CashTreesPWAScheme {
+nonisolated enum CashTreesPWAScheme {
     static let scheme = "cashtrees-local"
     static let host = "localhost"
     static let remoteUpdateManifestURL = URL(string: "https://beamio.ca/app/update.json")!

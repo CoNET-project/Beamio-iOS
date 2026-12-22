@@ -1086,7 +1086,8 @@ final class VoiceV4RelayTransport {
                 done(.classify(httpStatus: 0, body: "", transportError: "entry unavailable", elapsedMs: 0))
                 return
             }
-            BeamioOpenPgpHost.shared.wrapArmorToEntryRoute(innerArmor: inner,
+            // The media outer layer uses the voice PGP host, so 60 ms frames do not queue behind chat work.
+            BeamioVoiceRoutePgp.shared.wrapArmorToEntryRoute(innerArmor: inner,
                 entryRoutePublicArmor: entry.armoredPublicKey) { wrapped in
                     guard let armor = try? wrapped.get(), armor != inner else {
                         done(.classify(httpStatus: 0, body: "", transportError: "entry wrapping failed", elapsedMs: 0))

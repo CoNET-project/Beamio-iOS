@@ -39,6 +39,8 @@ nonisolated final class CashTreesPWABundleStore {
     private var treeDigestCache: (fingerprint: String, digest: String)?
     /// Full active-tree digests computed for bridge trust in this store (warm-up or first gate check).
     private(set) var trustDigestComputations = 0
+    /// Fingerprint walks of the active tree made for a trust read.
+    private(set) var trustFingerprintScans = 0
     /// Signature checks of stored signed objects, cached by the SHA-256 of the file bytes (one Ed25519 check per file
     /// per process).
     private var signedObjectCache: [String: CashTreesPWAOtaManifestCheck] = [:]
@@ -583,6 +585,8 @@ nonisolated final class CashTreesPWABundleStore {
     /// between "active -> backup" and "staging -> active" leaves no complete active and a complete backup: move the
     /// backup back (the staging stays and is reconciled later).
     func recoverInterruptedSwap() {
+        // The active directory may be replaced below.
+        treeDigestCache = nil
         try? fileManager.removeItem(at: recordTempURL(for: activeDir))
         try? fileManager.removeItem(at: activeDir.appendingPathComponent(CashTreesPWASameVersionRule.sourceTmpFileName))
         let previous = rootDir.appendingPathComponent(CashTreesPWASameVersionRule.previousActiveName, isDirectory: true)
@@ -646,17 +650,32 @@ nonisolated final class CashTreesPWABundleStore {
     func activeResolvedIdentity(
         embeddedVersion: String, embeddedTree: String, digest: (URL) -> String?
     ) -> (version: String, tree: String, zipSha256: String?, origin: String)? {
+        activeTrustSnapshot(embeddedVersion: embeddedVersion, embeddedTree: embeddedTree, digest: digest).identity
+    }
+
+    /// The active tree digest and the identity it resolves to (as `activeResolvedIdentity`), from one lock and one
+    /// fingerprint walk.
+    func activeTrustSnapshot(
+        embeddedVersion: String, embeddedTree: String, digest: (URL) -> String?
+    ) -> (activeTree: String?, identity: (version: String, tree: String, zipSha256: String?, origin: String)?) {
         lock.lock()
         defer { lock.unlock() }
-        guard hasValidBundle(at: activeDir), let d = cachedActiveTreeDigestLocked(digest: digest) else { return nil }
+        guard hasValidBundle(at: activeDir), let d = cachedActiveTreeDigestLocked(digest: digest) else { return (nil, nil) }
         let ver = readUpdateInfo(from: activeDir)?.ver
         if !embeddedTree.isEmpty, d == embeddedTree, ver == embeddedVersion {
-            return (embeddedVersion, d, nil, "embedded")
+            return (d, (embeddedVersion, d, nil, "embedded"))
         }
         if let ota = otaIdentityLocked(digest: d, treeDir: activeDir) {
-            return (ota.manifest.ver, d, ota.manifest.sha256, "ota")
+            return (d, (ota.manifest.ver, d, ota.manifest.sha256, "ota"))
         }
-        return nil
+        return (d, nil)
+    }
+
+    /// A navigation committed a new document: the next digest read of the active tree computes it again.
+    func invalidateTreeDigestCache() {
+        lock.lock()
+        treeDigestCache = nil
+        lock.unlock()
     }
 
     /// Checks the active content under the same lock used by bootstrap and OTA promotion (embedded identity only).
@@ -679,6 +698,7 @@ nonisolated final class CashTreesPWABundleStore {
     /// Caller holds `lock`. The active fingerprint is the cache key: an unchanged fingerprint reuses the digest computed
     /// earlier in this process; a changed or unreadable fingerprint recomputes the full digest. Never seeded from the record.
     private func cachedActiveTreeDigestLocked(digest: (URL) -> String?) -> String? {
+        trustFingerprintScans += 1
         let fp = CashTreesPWAFingerprint.of(activeDir)
         if let fp, let cached = treeDigestCache, cached.fingerprint == fp {
             return cached.digest

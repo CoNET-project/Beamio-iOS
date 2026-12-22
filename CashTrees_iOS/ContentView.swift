@@ -266,6 +266,8 @@ final class CashTreesWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegat
 
     /// PWA mnemonic sync and native preread are routed through a native-origin trust gate.
     private let pwaWalletSyncGate = PwaWalletSyncGate(engine: PwaWalletSyncSdkEngine())
+    /// Record-window messages waiting for their reply: the sending frame stays on the main thread.
+    private let shellRecordReplies = ShellRecordReplyTable<WKFrameInfo>()
     private let voiceV4OfferLedger = VoiceV4OfferLedger(verification: CashTrees_iOSApp.voiceV4Verification)
     private let voiceV4EphemeralBridge = VoiceV4EphemeralBridge()
     private lazy var voiceV4OfferFactory = VoiceV4HostOfferFactory(
@@ -836,6 +838,10 @@ final class CashTreesWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegat
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        // A new main document: record-window replies still waiting belong to the old one and are dropped.
+        shellRecordReplies.documentDidChange()
+        // A committed navigation: the tree digest is taken again, starting with the check below.
+        CashTreesPWABundleStore.shared.invalidateTreeDigestCache()
         resetVoiceV4Document()
         if webView.url?.scheme?.lowercased() == CashTreesPWAScheme.scheme,
            webView.url?.host?.lowercased() == CashTreesPWAScheme.host,
@@ -887,6 +893,7 @@ final class CashTreesWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegat
 
     /// iOS often kills the WKWebView content process after long background; reload on terminate or next foreground.
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        shellRecordReplies.documentDidChange()
         resetVoiceV4Document()
         cancelWebContentLivenessProbe()
         BeamioVoipIncomingBootstrap.shared.callKit.clearPreparedDialReservations()
@@ -2962,34 +2969,32 @@ final class CashTreesWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelegat
     /// One message on window.BeamioShellRecord: judged per message (main frame, fixed origin, trusted bundle), routed to the SDK handler
     /// of its command, and answered on the page's onmessage. The body is never logged.
     private func handleShellRecordWindowMessage(_ message: WKScriptMessage) {
+        // Only values are read here; the trust check (a walk of the active tree) and the routing run off the main thread.
         let frame = message.frameInfo
-        let bundleTrusted = NativeBridgeTrust.currentBundleIsTrusted(
+        let source = CashTreesShellRecordWindow.Source(
             isMainFrame: frame.isMainFrame,
             scheme: frame.securityOrigin.protocol,
             host: frame.securityOrigin.host,
             port: frame.securityOrigin.port,
-            documentTreeSHA256: committedMainDocumentTreeSHA256,
-            frameDocumentURL: frame.request.url,
-            committedDocumentURL: committedMainDocumentURL
+            documentURL: frame.request.url
         )
-        let trust = CashTreesShellRecordWindow.trust(
-            isMainFrame: frame.isMainFrame,
-            scheme: frame.securityOrigin.protocol,
-            host: frame.securityOrigin.host,
-            port: frame.securityOrigin.port,
-            bundleTrusted: bundleTrusted
+        let document = CashTreesShellRecordWindow.Document(
+            treeSHA256: committedMainDocumentTreeSHA256,
+            url: committedMainDocumentURL
         )
-        CashTreesShellRecordWindow.handle(
-            body: message.body,
-            trust: trust,
-            syncGate: { [weak self] command, trusted, reply in
-                guard let self else { return }
-                self.pwaWalletSyncGate.handle(command: command, trustedOrigin: trusted, reply: reply)
+        let ticket = shellRecordReplies.hold(frame)
+        let gate = pwaWalletSyncGate
+        CashTreesShellRecordWindow.dispatch(
+            text: message.body as? String,
+            source: source,
+            document: document,
+            syncGate: { command, trusted, reply in
+                gate.handle(command: command, trustedOrigin: trusted, reply: reply)
             },
-            emit: { [weak self] reply in
+            emit: { [weak self] trust, reply in
                 // §25.52Y.44 item 7: the reply goes back to the frame that sent the message (never to the main frame for a child frame's message).
                 DispatchQueue.main.async {
-                    guard let webView = self?.webView else { return }
+                    guard let self, let webView = self.webView, let frame = self.shellRecordReplies.take(ticket) else { return }
                     CashTreesShellRecordWindow.deliver(reply, trust: trust, to: frame, in: webView)
                 }
             }

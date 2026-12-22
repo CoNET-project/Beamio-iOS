@@ -150,6 +150,67 @@ final class BeamioVoiceRoutePgp: NSObject, WKScriptMessageHandler, WKNavigationD
 		}
 	}
 
+	/// Outer layer of a media frame: `innerArmor` encrypted to the entry node's route key (the SDK's
+	/// `BeamioOpenPgpHost.wrapArmorToEntryRoute`, on this WebView so audio does not queue behind chat work).
+	/// The inner armor is never the answer: a wrap that cannot be made, or that needs no outer layer, is a failure.
+	/// No shared-host fallback. `completion` runs on the main queue.
+	func wrapArmorToEntryRoute(
+		innerArmor: String,
+		entryRoutePublicArmor: String,
+		completion: @escaping (Result<String, Error>) -> Void
+	) {
+		guard innerArmor.contains("BEGIN PGP MESSAGE"), entryRoutePublicArmor.contains("BEGIN PGP PUBLIC KEY") else {
+			DispatchQueue.main.async { completion(.failure(Self.wrapFailure)) }
+			return
+		}
+		wrapArmorToEntryRoute(innerArmor, entryRoutePublicArmor, retried: false, completion: completion)
+	}
+
+	private static let wrapFailure = NSError(domain: "BeamioVoiceRoutePgp", code: 3)
+
+	private func wrapArmorToEntryRoute(
+		_ innerArmor: String,
+		_ entryArmor: String,
+		retried: Bool,
+		completion: @escaping (Result<String, Error>) -> Void
+	) {
+		DispatchQueue.main.async {
+			self.bootstrapIfNeeded()
+			// `self` is the app-lifetime singleton, so a strong capture is fine.
+			let run = {
+				guard self.ready, let wv = self.webView else {
+					completion(.failure(Self.wrapFailure))
+					return
+				}
+				self.callJs(
+					wv, "return await window.beamioVoiceWrapEntry(entryArmor, inner);",
+					arguments: ["entryArmor": entryArmor, "inner": innerArmor], timeout: Self.encryptTimeout
+				) { outcome in
+					switch outcome {
+					case .success(let value):
+						if let armor = value as? String, armor.contains("BEGIN PGP MESSAGE"), armor != innerArmor {
+							completion(.success(armor))
+						} else {
+							completion(.failure(Self.wrapFailure))
+						}
+					case .failure(let error):
+						let ns = error as NSError
+						if self.retryOnDeadPage(wv, ns, what: "wrapEntry", retried: retried) {
+							self.wrapArmorToEntryRoute(innerArmor, entryArmor, retried: true, completion: completion)
+							return
+						}
+						completion(.failure(Self.wrapFailure))
+					}
+				}
+			}
+			if self.ready || self.failed {
+				run()
+			} else {
+				self.waiting.append(run)
+			}
+		}
+	}
+
 	private func fallback(
 		plaintext: String,
 		routeArmor: String,
@@ -180,6 +241,27 @@ final class BeamioVoiceRoutePgp: NSObject, WKScriptMessageHandler, WKNavigationD
 		<script>
 		(function(){
 		  const keys = new Map();
+		  const entryKeys = new Map();
+		  window.beamioVoiceWrapEntry = async (entryArmor, inner) => {
+		    let entry = entryKeys.get(entryArmor);
+		    if (!entry) {
+		      const key = await openpgp.readKey({ armoredKey: entryArmor });
+		      entry = { key, ids: new Set(key.getKeyIDs().map(id => id.toHex().toUpperCase())) };
+		      if (entryKeys.size >= 8) entryKeys.clear();
+		      entryKeys.set(entryArmor, entry);
+		    }
+		    const innerMsg = await openpgp.readMessage({ armoredMessage: inner });
+		    const innerIds = innerMsg.getEncryptionKeyIDs().map(id => id.toHex().toUpperCase());
+		    // No outer layer can be made (no recipient, or already addressed to this node): no answer, never the inner armor.
+		    if (!innerIds.length || innerIds.some(id => entry.ids.has(id))) return '';
+		    const message = await openpgp.createMessage({ text: inner });
+		    return await openpgp.encrypt({
+		      message,
+		      encryptionKeys: entry.key,
+		      format: 'armored',
+		      config: { preferredCompressionAlgorithm: openpgp.enums.compression.zlib },
+		    });
+		  };
 		  window.beamioVoiceEncrypt = async (armor, text) => {
 		    let key = keys.get(armor);
 		    if (!key) {
@@ -308,7 +390,8 @@ final class BeamioVoiceRoutePgp: NSObject, WKScriptMessageHandler, WKNavigationD
 	static func isHostGone(_ error: NSError) -> Bool {
 		let text = (error.userInfo["WKJavaScriptExceptionMessage"] as? String) ?? ""
 		// The page reloaded blank: openpgp.js or our functions are missing in it.
-		if text.contains("Can't find variable: openpgp") || text.contains("beamioVoiceEncrypt") {
+		if text.contains("Can't find variable: openpgp") || text.contains("beamioVoiceEncrypt")
+			|| text.contains("beamioVoiceWrapEntry") {
 			return true
 		}
 		if error.domain == WKError.errorDomain {

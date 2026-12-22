@@ -4,7 +4,7 @@ import Foundation
 /// Runtime source gate for every page-to-native command. The trusted identity is the embedded build's
 /// `BeamioPWABuild.json` (written at build time, before signing): nothing is hard-coded here.
 /// A missing or unreadable sidecar, or an active tree that differs from it, fails closed (`untrusted_source`).
-enum NativeBridgeTrust {
+nonisolated enum NativeBridgeTrust {
     struct Identity: Equatable {
         let version: String
         let zipSHA256: String
@@ -79,14 +79,19 @@ enum NativeBridgeTrust {
     /// The identity the active bundle resolves to right now: the embedded build, or a signed OTA identity (compiled-in
     /// public key, payload contentDigest equal to the full active digest). Records, version claims and status files are
     /// never consulted. nil = no trusted identity (every command fails closed).
-    static func resolvedIdentity() -> Identity? {
-        guard let resolved = CashTreesPWABundleStore.shared.activeResolvedIdentity(
+    static func resolvedIdentity() -> Identity? { activeSnapshot().identity }
+
+    /// The active tree and its identity from one read of the store (one fingerprint walk of the active directory).
+    private static func activeSnapshot() -> (activeTree: String?, identity: Identity?) {
+        let snapshot = CashTreesPWABundleStore.shared.activeTrustSnapshot(
             embeddedVersion: expectedPwaVersion,
             embeddedTree: expectedActiveTreeSHA256,
             digest: treeDigestOfActive(_:)
-        ) else { return nil }
-        return Identity(version: resolved.version, zipSHA256: expectedEmbeddedZipSHA256, treeSHA256: resolved.tree,
-                        origin: resolved.origin)
+        )
+        let identity = snapshot.identity.map {
+            Identity(version: $0.version, zipSHA256: expectedEmbeddedZipSHA256, treeSHA256: $0.tree, origin: $0.origin)
+        }
+        return (snapshot.activeTree, identity)
     }
 
     static func currentBundleIsTrusted(
@@ -101,7 +106,8 @@ enum NativeBridgeTrust {
         // This generation is captured by the native navigation delegate before
         // the document commits. A page cannot self-assert a newer URL/token after
         // an OTA promotion to inherit trust from the newly active tree.
-        let resolved = resolvedIdentity()
+        let snapshot = activeSnapshot()
+        let resolved = snapshot.identity
         return bundleTrusted(
             isMainFrame: isMainFrame,
             scheme: scheme,
@@ -111,7 +117,7 @@ enum NativeBridgeTrust {
             committedDocumentURL: committedDocumentURL,
             generationMatches: documentGenerationMatches(
                 capturedAtNavigation: documentTreeSHA256,
-                currentActive: CashTreesPWABundleStore.shared.activeTreeSHA256(digest: treeDigestOfActive(_:)),
+                currentActive: snapshot.activeTree,
                 expectedTree: resolved?.treeSHA256 ?? ""
             ),
             zipMatches: embeddedZipMatches(),

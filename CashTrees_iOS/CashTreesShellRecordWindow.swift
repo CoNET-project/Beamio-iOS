@@ -16,7 +16,7 @@ import ConetChatSDK
 ///   only to the sending frame (a child frame without the object gets nothing). A reply whose reqId differs from the request is dropped;
 ///   a walletEoaAddress success leaves only with `result` exactly `{eoa}` (a lowercase address).
 /// - The CashTreesIOS channel is not changed by this file.
-enum CashTreesShellRecordWindow {
+nonisolated enum CashTreesShellRecordWindow {
     static let handlerName = "BeamioShellRecord"
     static let pageOrigin = "cashtrees-local://localhost"
 
@@ -218,6 +218,95 @@ enum CashTreesShellRecordWindow {
     static func deliver(_ reply: [String: Any], trust: WindowTrust, to frame: WKFrameInfo, in webView: WKWebView) {
         guard let script = deliveryScript(reply, requireFixedTopOrigin: requiresFixedTopOrigin(trust: trust, senderIsMainFrame: frame.isMainFrame))
         else { return }
-        webView.evaluateJavaScript(script, in: frame, in: .page, completionHandler: nil)
+        webView.evaluateJavaScript(script, in: frame, in: .page) { result in
+            if case .failure(let error) = result { NSLog("%@", deliveryFailureLine(error)) }
+        }
     }
+
+    /// The only thing logged when a reply cannot be delivered: a fixed category and the error code, never a value.
+    static func deliveryFailureLine(_ error: Error) -> String {
+        let ns = error as NSError
+        let category = ns.domain == WKError.errorDomain ? "webkit" : "other"
+        return "[BeamioShellRecord] reply delivery failed category=\(category) code=\(ns.code)"
+    }
+
+    // MARK: - Off the main thread
+
+    /// What the frame of one message said, as values.
+    struct Source: Sendable {
+        let isMainFrame: Bool
+        let scheme: String
+        let host: String
+        let port: Int
+        let documentURL: URL?
+    }
+
+    /// The committed main document when the message arrived.
+    struct Document: Sendable {
+        let treeSHA256: String?
+        let url: URL?
+    }
+
+    /// One serial queue for the channel: messages are judged and routed in the order they arrived.
+    static let workQueue = DispatchQueue(label: "beamio.shellRecordWindow", qos: .userInitiated)
+
+    /// The production bundle gate over the values of one message.
+    static func currentBundleTrusted(_ source: Source, _ document: Document) -> Bool {
+        NativeBridgeTrust.currentBundleIsTrusted(
+            isMainFrame: source.isMainFrame,
+            scheme: source.scheme,
+            host: source.host,
+            port: source.port,
+            documentTreeSHA256: document.treeSHA256,
+            frameDocumentURL: source.documentURL,
+            committedDocumentURL: document.url
+        )
+    }
+
+    /// Judges and routes one message on `workQueue`. `text` is the page's string body (nil when it was not a string).
+    /// `emit` may be called on any thread, at most once, with the verdict the reply is delivered under.
+    static func dispatch(
+        text: String?,
+        source: Source,
+        document: Document,
+        bundleTrusted: @escaping (Source, Document) -> Bool = currentBundleTrusted,
+        sdk: Sdk = Sdk(),
+        syncGate: @escaping @MainActor @Sendable (_ command: [String: Any], _ trusted: Bool, _ reply: @escaping ([String: Any]) -> Void) -> Void,
+        emit: @escaping @Sendable (WindowTrust, [String: Any]) -> Void
+    ) {
+        workQueue.async {
+            let trust = trust(
+                isMainFrame: source.isMainFrame,
+                scheme: source.scheme,
+                host: source.host,
+                port: source.port,
+                bundleTrusted: bundleTrusted(source, document)
+            )
+            // The wallet-sync gate stays on the main thread, as on the CashTreesIOS path; `sync` keeps the message order.
+            let onMain: SyncGate = { command, trusted, reply in
+                DispatchQueue.main.sync {
+                    MainActor.assumeIsolated { syncGate(command, trusted, reply) }
+                }
+            }
+            handle(body: text ?? NSNull(), trust: trust, sdk: sdk, syncGate: onMain, emit: { emit(trust, $0) })
+        }
+    }
+}
+
+/// The senders waiting for a record-window reply. A ticket is good only for the document it was taken under: once the
+/// committed document changes, no earlier reply is delivered.
+final class ShellRecordReplyTable<Sender> {
+    private var waiting: [Int: Sender] = [:]
+    private var next = 0
+
+    func hold(_ sender: Sender) -> Int {
+        next += 1
+        waiting[next] = sender
+        return next
+    }
+
+    /// The sender of `ticket`, once; nil after a document change.
+    func take(_ ticket: Int) -> Sender? { waiting.removeValue(forKey: ticket) }
+
+    func documentDidChange() { waiting.removeAll() }
 }
