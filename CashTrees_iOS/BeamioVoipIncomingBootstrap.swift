@@ -2124,12 +2124,13 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 
 	/// End leftover answered/ringing calls so a new Incoming does not stack a
 	/// broken mini control strip on top of the banner / full-screen UI.
-	/// Also ends calls still known to the **system** `CXCallObserver` (e.g.
-	/// after kill/reinstall when our in-memory map is empty but CallKit still
-	/// holds a previous UUID with EOA/@tag dual identity).
+	/// Also ends Beamio calls that the **system** `CXCallObserver` still lists but
+	/// no map holds (`isOwnCall`). Ownership is kept in memory only: a call left by
+	/// a previous process (app killed or reinstalled) is not recognised and is not
+	/// ended here, and a cellular or other-app call is never ended.
 	///
 	/// Prefer `CXEndCallAction` — `reportCall(endedAt:)` alone often leaves the
-	/// answered dual-identity chrome on the lock screen after install-over.
+	/// answered dual-identity chrome on the lock screen.
 	///
 	/// B35: `completion` fires on the main queue after all end transactions
 	/// finish, or after a 1.0s timeout — whichever first (once only).

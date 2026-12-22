@@ -134,6 +134,8 @@ final class VoiceV4HostCall {
         var decodedVideo: (UIImage) -> Void = { BeamioNativeVoiceChannel.shared.deliverV4DecodedVideo($0) }
         /// The local camera switch: one unsigned kind=2 control text on this call's transport.
         var videoControl: (VoiceV4RelayTransport?, String) -> Void = { $0?.sendVideoSwitch(Data($1.utf8)) }
+        /// Every picture of the local camera passes here with its send time; the default sends it.
+        var outgoingPicture: (Int64, () -> Void) -> Void = { _, send in send() }
         /// Delay (ms) before a repeated camera-off control.
         var repeatLater: (Int, @escaping () -> Void) -> Void = { ms, work in
             DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(ms), execute: work)
@@ -223,6 +225,11 @@ final class VoiceV4HostCall {
         var peerVideoEpoch = 0
         /// Moves on every local camera switch: a pending "off" repeat of an earlier value is not sent.
         var localVideoGeneration = 0
+        /// This end's camera is off: no picture of this call is sent. Main queue only, as the two times below.
+        var localVideoOff = false
+        /// Send time of the newest local picture, and of the newest local "off".
+        var lastPictureMs: Int64 = 0
+        var lastVideoOffMs: Int64 = 0
         var opus: VoiceV4OpusMediaBridge?
         var opusPump: DispatchSourceTimer?
         /// Inbound audio routing (addendum rx-tx-decouple, rule 6). Receive depends on local Opus readiness, not the send mode.
@@ -1192,7 +1199,21 @@ final class VoiceV4HostCall {
         timer.resume()
     }
 
-    func sendVideo(_ payload: Data) { sendMedia(payload, kind: 1) }
+    /// One BJPG picture of the local camera. It is stamped here, not later in the transport.
+    func sendVideo(_ payload: Data) {
+        guard let call, Self.current(call.eoa) else { return }
+        sendPicture(call) { captureMs in call.transport?.sendMedia(payload, kind: 1, captureMs: captureMs) }
+    }
+
+    /// The only way a local picture leaves. `localVideoChanged` runs on the main queue too, and the check and the
+    /// stamp are one turn of it: a picture stamped here is never later than a following "off", and after a new "on"
+    /// every picture is later than the last "off". No lock is taken.
+    private func sendPicture(_ call: Call, _ send: (Int64) -> Void) {
+        guard !call.localVideoOff else { return }
+        let captureMs = max(VoiceV4OpusMediaBridge.wallMs(), call.lastVideoOffMs + 1)
+        call.lastPictureMs = max(call.lastPictureMs, captureMs)
+        system.outgoingPicture(captureMs) { send(captureMs) }
+    }
 
     /// Serial queue for BV01 encode and PLI response. Keeps the encoder off the main queue.
     private static let bv01Queue = DispatchQueue(label: "beamio.voice.v4.bv01")
@@ -1217,29 +1238,32 @@ final class VoiceV4HostCall {
     /// Slots are reserved before encoding; a frame the transport cannot take whole is skipped without encoding.
     func sendVideoPixelBuffer(_ pixel: CVPixelBuffer) {
         DispatchQueue.main.async { [weak self] in
-            guard let self, let call = self.call, call.active, Self.current(call.eoa),
-                  let bridge = call.opus, let transport = call.transport,
-                  VoiceV4VideoFrameRule.mayEncode(videoUsesBV01: bridge.media.videoUsesBV01,
-                                                  freeSlots: transport.videoSlots.free),
-                  transport.videoSlots.reserve(VoiceV4VideoFrameRule.frameMaxPackets) else { return }
-            let sender = call.bv01Sender ?? BeamioVoiceBV01VideoSender()
-            call.bv01Sender = sender
-            let nowMs = VoiceV4OpusMediaBridge.wallMs()
-            Self.bv01Queue.async {
-                let packets: [[UInt8]]
-                do {
-                    packets = try sender.packets(for: pixel, captureMs: UInt64(max(0, nowMs)), nowMs: nowMs)
-                } catch {
-                    transport.videoSlots.release(VoiceV4VideoFrameRule.frameMaxPackets)
-                    return
-                }
-                let spare = VoiceV4VideoFrameRule.frameMaxPackets - packets.count
-                if spare > 0 { transport.videoSlots.release(spare) }
-                guard !packets.isEmpty else { return }
-                transport.sendReservedVideoFrame(packets.map { Data($0) }, captureMs: nowMs) {
-                    // Post-encode drop (r3c): the next frame must be a keyframe; the SDK rate-limits the request.
-                    Self.bv01Queue.async { _ = sender.respondToPli(nowMs: VoiceV4OpusMediaBridge.wallMs()) }
-                }
+            guard let self, let call = self.call, call.active, Self.current(call.eoa) else { return }
+            self.sendPicture(call) { captureMs in self.encodePicture(pixel, call: call, captureMs: captureMs) }
+        }
+    }
+
+    private func encodePicture(_ pixel: CVPixelBuffer, call: Call, captureMs: Int64) {
+        guard let bridge = call.opus, let transport = call.transport,
+              VoiceV4VideoFrameRule.mayEncode(videoUsesBV01: bridge.media.videoUsesBV01,
+                                              freeSlots: transport.videoSlots.free),
+              transport.videoSlots.reserve(VoiceV4VideoFrameRule.frameMaxPackets) else { return }
+        let sender = call.bv01Sender ?? BeamioVoiceBV01VideoSender()
+        call.bv01Sender = sender
+        Self.bv01Queue.async {
+            let packets: [[UInt8]]
+            do {
+                packets = try sender.packets(for: pixel, captureMs: UInt64(max(0, captureMs)), nowMs: captureMs)
+            } catch {
+                transport.videoSlots.release(VoiceV4VideoFrameRule.frameMaxPackets)
+                return
+            }
+            let spare = VoiceV4VideoFrameRule.frameMaxPackets - packets.count
+            if spare > 0 { transport.videoSlots.release(spare) }
+            guard !packets.isEmpty else { return }
+            transport.sendReservedVideoFrame(packets.map { Data($0) }, captureMs: captureMs) {
+                // Post-encode drop (r3c): the next frame must be a keyframe; the SDK rate-limits the request.
+                Self.bv01Queue.async { _ = sender.respondToPli(nowMs: VoiceV4OpusMediaBridge.wallMs()) }
             }
         }
     }
@@ -1293,12 +1317,16 @@ final class VoiceV4HostCall {
     /// with one `at`; a later switch, the end of the call or the next call cancels the repeats not yet sent.
     func localVideoChanged(enabled: Bool) {
         guard let call, call.active, !call.finished, Self.current(call.eoa) else { return }
+        call.localVideoOff = !enabled
         call.localVideoGeneration += 1
         let generation = call.localVideoGeneration
+        // "Off" is never stamped before a picture already stamped; "on" is stamped after the last "off".
+        let at = max(VoiceV4OpusMediaBridge.wallMs(), enabled ? call.lastVideoOffMs + 1 : call.lastPictureMs)
+        if !enabled { call.lastVideoOffMs = at }
         var object: [String: Any] = [
             "type": enabled ? "voice_video_enable_v1" : "voice_video_disable_v1",
             "callId": call.callId, "sessionId": call.sessionId, "from": call.eoa,
-            "at": VoiceV4OpusMediaBridge.wallMs(),
+            "at": at,
         ]
         if enabled { object["v"] = call.opus?.media.videoUsesBV01 == true ? 3 : 2 }
         guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]) else { return }

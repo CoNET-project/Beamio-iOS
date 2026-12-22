@@ -69,6 +69,7 @@ struct BeamioPeerVideoHostTests {
         var pictures: [Data] = []
         var decoded = 0
         var sent: [String] = []
+        var stamps: [Int64] = []
         var later: [(ms: Int, work: () -> Void)] = []
 
         func runLater() {
@@ -167,6 +168,7 @@ struct BeamioPeerVideoHostTests {
             system.peerVideo = { screen.states.append($0) }
             system.decodedVideo = { _ in screen.decoded += 1 }
             system.videoControl = { _, text in screen.sent.append(text) }
+            system.outgoingPicture = { captureMs, _ in screen.stamps.append(captureMs) }
             system.repeatLater = { screen.later.append(($0, $1)) }
             let audio = VoiceV4HostCall.AudioIO(start: { _ in }, stop: {}, setMuted: { _ in }, play: { _ in })
             let host = VoiceV4HostCall(verification: VoiceV4FixtureGuardian.verification, system: system, audio: audio)
@@ -260,8 +262,7 @@ struct BeamioPeerVideoHostTests {
         }
     }
 
-    /// One BV01 keyframe of a 320x240 grey picture, as this many transport payloads.
-    private func bv01Keyframe(captureMs: Int64) throws -> [Data] {
+    private func greyPicture() throws -> CVPixelBuffer {
         var buffer: CVPixelBuffer?
         CVPixelBufferCreate(kCFAllocatorDefault, 320, 240, kCVPixelFormatType_32BGRA,
                             [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &buffer)
@@ -269,6 +270,12 @@ struct BeamioPeerVideoHostTests {
         CVPixelBufferLockBaseAddress(pixel, [])
         memset(CVPixelBufferGetBaseAddress(pixel), 0x7F, CVPixelBufferGetDataSize(pixel))
         CVPixelBufferUnlockBaseAddress(pixel, [])
+        return pixel
+    }
+
+    /// One BV01 keyframe of a 320x240 grey picture, as this many transport payloads.
+    private func bv01Keyframe(captureMs: Int64) throws -> [Data] {
+        let pixel = try greyPicture()
         let packets = try BeamioVoiceBV01VideoSender().packets(for: pixel, captureMs: UInt64(captureMs),
                                                                nowMs: captureMs)
         try #require(!packets.isEmpty)
@@ -326,6 +333,41 @@ struct BeamioPeerVideoHostTests {
         }
     }
 
+    /// Lets the blocks already on the main queue run.
+    private func drainMain() async {
+        await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+    }
+
+    @Test func noLocalPictureLeavesAfterOffAndBothKindsLeaveAgainAfterOn() async throws {
+        try await withHost { host, screen in
+            let ids = try await ring(host)
+            connect(host, ids)
+            let pixel = try greyPicture()
+            host.sendVideo(Self.jpeg)
+            #expect(screen.stamps.count == 1, "BJPG leaves while the camera is on")
+            host.sendVideoPixelBuffer(pixel)
+            await drainMain()
+            #expect(screen.stamps.count == 2, "BV01 leaves while the camera is on")
+
+            host.sendVideoPixelBuffer(pixel) // queued by the camera, not yet run when it goes off
+            host.localVideoChanged(enabled: false)
+            host.sendVideo(Self.jpeg)
+            #expect(screen.stamps.count == 2, "no BJPG after off")
+            host.sendVideoPixelBuffer(pixel)
+            await drainMain()
+            #expect(screen.stamps.count == 2, "no BV01 after off")
+            let offAt = try #require((screen.sentObjects.last?["at"] as? NSNumber)?.int64Value)
+            #expect(screen.stamps.allSatisfy { $0 <= offAt })
+
+            host.localVideoChanged(enabled: true)
+            host.sendVideo(Self.jpeg)
+            host.sendVideoPixelBuffer(pixel)
+            await drainMain()
+            #expect(screen.stamps.count == 4)
+            #expect(screen.stamps.suffix(2).allSatisfy { $0 > offAt })
+        }
+    }
+
     @Test func endingTheCallCancelsThePendingRepeatsAlsoForTheNextCall() async throws {
         try await withHost { host, screen in
             let first = try await ring(host)
@@ -337,5 +379,29 @@ struct BeamioPeerVideoHostTests {
             screen.runLater()
             #expect(screen.sentTypes == ["voice_video_disable_v1"])
         }
+    }
+}
+
+/// The camera button cannot be driven without a camera, so the two calls that tell a V4 peer are checked in the
+/// source: without either one the V4 switch has no effect.
+struct BeamioPeerVideoWiringTests {
+    private func code(from start: String, to end: String) throws -> String {
+        let source = ProductSourceReader.read("BeamioInCallScreen.swift")
+        let lower = try #require(source.range(of: start)?.lowerBound)
+        let upper = try #require(source.range(of: end)?.lowerBound)
+        try #require(lower < upper)
+        return source[lower..<upper].split(separator: "\n")
+            .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }
+            .joined(separator: "\n")
+    }
+
+    @Test func cameraOnTellsTheV4Peer() throws {
+        let body = try code(from: "func toggleFaceTime()", to: "private func stopLocalVideo(")
+        #expect(body.contains("VoiceV4HostCall.shared.localVideoChanged(enabled: true)"))
+    }
+
+    @Test func cameraOffTellsTheV4Peer() throws {
+        let body = try code(from: "private func stopLocalVideo(", to: "private extension Color")
+        #expect(body.contains("VoiceV4HostCall.shared.localVideoChanged(enabled: false)"))
     }
 }

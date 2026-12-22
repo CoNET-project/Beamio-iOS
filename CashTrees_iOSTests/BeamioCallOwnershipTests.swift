@@ -128,4 +128,28 @@ struct BeamioCallOwnershipTests {
         #expect(phone.suspends == 0)
         #expect(!phone.endedUUIDs.contains(cellular.uuid))
     }
+
+    /// An own call that no map holds any more, still listed, is cleared by the ghost pass; the other call is not.
+    @Test func ghostClearStillEndsAnOwnLeftover() async throws {
+        let phone = Phone()
+        let cellular = ListedCall()
+        phone.calls = [cellular]
+        let manager = phone.manager()
+        let callId = newCallId()
+        let own = try await dial(manager, phone, callId: callId)
+        manager.end(callId: callId, sessionId: callId)
+        let before = phone.endedUUIDs.filter { $0 == own }.count
+
+        #expect(manager.clearGhostStickyBlockingNewReport(reason: "leftover"))
+        #expect(phone.endedUUIDs.filter { $0 == own }.count == before + 1)
+        #expect(!phone.endedUUIDs.contains(cellular.uuid))
+    }
+
+    /// The foreground handler lives in a view, so its branch is checked in the source.
+    @Test func becameActiveAsksForAnOwnCall() throws {
+        let source = ProductSourceReader.read("ContentView.swift")
+        try #require(!source.isEmpty)
+        #expect(source.contains("} else if ck.hasLiveOwnCall() {"))
+        #expect(!source.contains("ck.hasLiveCallKitCall()"))
+    }
 }
