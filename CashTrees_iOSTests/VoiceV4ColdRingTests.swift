@@ -485,8 +485,15 @@ struct VoiceV4ColdRingTests {
             Self.deliverNow(offer, key: key)
             #expect(await Self.waitForRing(callId: callId, sessionId: sid, seconds: 8),
                     "a call that passed after an unconfirmed verdict did not ring")
-            #expect(BeamioCallKeyVerdictClose.isReportedNow(callId: callId, sessionId: sid),
-                    "a passed call was not reported to CallKit")
+            // The report mark is written in the CallKit completion, which can land after the host owns the call.
+            var reported = false
+            for _ in 0..<60 where !reported {
+                reported = BeamioCallKeyVerdictClose.isReportedNow(callId: callId, sessionId: sid)
+                if !reported {
+                    try? await Task.sleep(for: .milliseconds(50))
+                }
+            }
+            #expect(reported, "a passed call was not reported to CallKit")
             await Self.endRing(callId, sessionId: sid)
         }
     }
