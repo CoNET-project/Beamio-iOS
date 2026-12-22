@@ -487,12 +487,17 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 		// v84: heal/keep unmapped UUIDs owned for *this* incoming callId.
 		let unmappedLive: [(UUID, Bool)] = systemCalls.compactMap { call in
 			guard !call.hasEnded else { return nil }
-			guard isOwnCall(call.uuid) else { return nil }
+			guard isOwnCall(call.uuid) || isLeftoverCall(call.uuid) else { return nil }
 			guard callIds[call.uuid] == nil else { return nil }
 			guard stickyPrimaryUUID != call.uuid else { return nil }
 			return (call.uuid, call.isOutgoing)
 		}
 		for (uuid, _) in unmappedLive {
+			if isLeftoverCall(uuid) {
+				endLeftoverCall(uuid)
+				tore = true
+				continue
+			}
 			if !incoming.isEmpty, protectSameIncoming.contains(uuid) {
 				healUnmappedOwned(uuid, crumb: "ghost-unmapped-keep-owned")
 				continue
@@ -1803,6 +1808,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 			scheduleBusyPublish()
 			return
 		}
+		endLeftoverCallsOnce()
 		let snapshot = BeamioBusyRule.build(from: gatherBusyInputs())
 		if let publish = system.publishBusy {
 			publish(snapshot)
@@ -1903,6 +1909,39 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 			|| startingOutgoingUUIDs[uuid] != nil
 			|| pendingIncomingReportStartedAt[uuid] != nil
 			|| ignoredLiveUUIDs.contains(uuid)
+	}
+
+	/// A call an earlier process of this app left in CallKit: it has our prefix and this process has no record of it.
+	/// Used only to end such leftovers, never to decide whether to suspend the page.
+	private func isLeftoverCall(_ uuid: UUID) -> Bool {
+		BeamioCallUUID.hasPrefix(uuid) && !isOwnCall(uuid)
+	}
+
+	/// Ends one leftover. No map or ringing state of a current call is touched.
+	private func endLeftoverCall(_ uuid: UUID) {
+		NSLog("[BeamioCallKit] end leftover uuid=%@", uuid.uuidString)
+		reportHostEnded(uuid, reason: .failed)
+		requestTransaction(CXTransaction(action: CXEndCallAction(call: uuid))) { error in
+			if let error {
+				NSLog("[BeamioCallKit] end leftover CXEnd failed %@", error.localizedDescription)
+			}
+		}
+	}
+
+	/// The startup pass over the system call list has run.
+	private var leftoverSweepDone = false
+
+	/// Ends leftovers once, on the first look at a system list that has any call. Runs before the busy snapshot is
+	/// built and before a busy answer, so a leftover does not refuse a new call. No timer and no stored state: a list
+	/// that the system fills later is seen at the next of those looks.
+	private func endLeftoverCallsOnce() {
+		guard !leftoverSweepDone, Thread.isMainThread else { return }
+		let calls = systemCalls
+		guard !calls.isEmpty else { return }
+		leftoverSweepDone = true
+		for call in calls where !call.hasEnded && isLeftoverCall(call.uuid) {
+			endLeftoverCall(call.uuid)
+		}
 	}
 
 	private var systemCalls: [any BeamioObservedCall] {
@@ -2125,9 +2164,9 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 	/// End leftover answered/ringing calls so a new Incoming does not stack a
 	/// broken mini control strip on top of the banner / full-screen UI.
 	/// Also ends Beamio calls that the **system** `CXCallObserver` still lists but
-	/// no map holds (`isOwnCall`). Ownership is kept in memory only: a call left by
-	/// a previous process (app killed or reinstalled) is not recognised and is not
-	/// ended here, and a cellular or other-app call is never ended.
+	/// no map holds (`isOwnCall`), and leftovers of a previous process, known by the
+	/// `BeamioCallUUID` prefix (`isLeftoverCall`). A leftover made by a build without
+	/// the prefix is not recognised; a cellular or other-app call is never ended.
 	///
 	/// Prefer `CXEndCallAction` — `reportCall(endedAt:)` alone often leaves the
 	/// answered dual-identity chrome on the lock screen.
@@ -2142,7 +2181,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 		for call in systemCalls {
 			if call.uuid == keep { continue }
 			if call.hasEnded { continue }
-			if !isOwnCall(call.uuid) { continue }
+			if !isOwnCall(call.uuid), !isLeftoverCall(call.uuid) { continue }
 			uuids.insert(call.uuid)
 		}
 		// Never tear down the sticky primary Incoming/connected call — a busy
@@ -2249,6 +2288,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 	/// The same `callId` or `sessionId` re-delivery does **not** count as busy.
 	/// Uses the same rule as the chat SDK busy query (`BeamioBusyRule`), so the gate and the SDK agree on one source.
 	func isBusyExcluding(callId: String, sessionId: String = "") -> Bool {
+		endLeftoverCallsOnce()
 		let snapshot = BeamioBusyRule.build(from: gatherBusyInputs())
 		let busy = BeamioBusyRule.isBusy(
 			snapshot,
@@ -2290,7 +2330,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 		}
 
 		let display = Self.callKitDisplayLabel(handle)
-		let uuid = UUID()
+		let uuid = BeamioCallUUID.make()
 		let update = Self.makeAudioOnlyUpdate(displayHandle: display)
 		// The placeholder is not mapped in `callIds`; it must not count as busy for the busy query.
 		ignoredLiveUUIDs.insert(uuid)
@@ -2569,7 +2609,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 		// B35: ALWAYS a fresh UUID. Deterministic uuid(forCallId:) + async zombie
 		// end let Answer attach to orphan dual-header chrome (EOA + @tag) with
 		// Speaker/Mute/End piled bottom-left.
-		let uuid = UUID()
+		let uuid = BeamioCallUUID.make()
 		// When `handle` is already a verified `@BeamioTag` (soft empty-push /
 		// applyKnownTag path), first-report with that tag — do not start opaque
 		// "Beamio" and hope a later CXCallUpdate wins the race on SE.
@@ -2683,7 +2723,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 							completion?(error)
 							return
 						}
-						let retryUuid = UUID()
+						let retryUuid = BeamioCallUUID.make()
 						var retryIdentity = CallIdentity(
 							callId: callId,
 							sessionId: sessionId,
@@ -4057,7 +4097,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 			if !handle.isEmpty, handle != "Beamio", handle.hasPrefix("@") { return handle }
 			return Self.callKitDisplayLabel(handle.isEmpty ? "Beamio" : handle)
 		}()
-		let newUuid = UUID()
+		let newUuid = BeamioCallUUID.make()
 		stickyRingingSnapshot = identity
 
 		NSLog(
@@ -4707,7 +4747,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 
 	func startOutgoing(callId: String, handle: String, sessionId: String = "") {
 		// B35: fresh UUID + opaque "Beamio" (ignore peer/tag from bridge).
-		let uuid = UUID()
+		let uuid = BeamioCallUUID.make()
 		let display = Self.callKitDisplayLabel(handle)
 		// Booked before endZombieCalls: until the CallKit request completes, the outgoing dial counts as busy.
 		startingOutgoingUUIDs[uuid] = CFAbsoluteTimeGetCurrent()
@@ -5243,6 +5283,12 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 	}
 
 	func provider(_ provider: CXProvider, perform action: CXEndCallAction) {
+		// A leftover has no state here. The paths below would clear a current call's ringing snapshot for it.
+		if isLeftoverCall(action.callUUID) {
+			intentionallyEndingUUIDs.remove(action.callUUID)
+			action.fulfill()
+			return
+		}
 		if let identity = callIds[action.callUUID],
 		   VoiceV4HostCall.shared.owns(callId: identity.callId, sessionId: identity.sessionId) {
 			// Read the end's kind before removeV4Call clears the sets. A silent local end (page dismiss, endSystemCall)
@@ -5672,7 +5718,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 	/// A late VoIP push still needs a CallKit report. Its temporary UUID never
 	/// enters the live call table or the native offer and answer path.
 	func reportEndedVoicePush(completion: ((Error?) -> Void)?) {
-		let uuid = UUID()
+		let uuid = BeamioCallUUID.make()
 		let update = Self.makeAudioOnlyUpdate(displayHandle: "Beamio")
 		issuedCallUUIDs.insert(uuid)
 		provider.reportNewIncomingCall(with: uuid, update: update) { [weak self] error in

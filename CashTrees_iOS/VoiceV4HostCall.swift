@@ -134,8 +134,25 @@ final class VoiceV4HostCall {
         var decodedVideo: (UIImage) -> Void = { BeamioNativeVoiceChannel.shared.deliverV4DecodedVideo($0) }
         /// The local camera switch: one unsigned kind=2 control text on this call's transport.
         var videoControl: (VoiceV4RelayTransport?, String) -> Void = { $0?.sendVideoSwitch(Data($1.utf8)) }
-        /// Every picture of the local camera passes here with its send time; the default sends it.
-        var outgoingPicture: (Int64, () -> Void) -> Void = { _, send in send() }
+        /// Where the BV01 packets of one picture go: the slots they take and the call that sends them.
+        nonisolated struct BV01Output: @unchecked Sendable {
+            let slots: VoiceV4VideoSlots
+            /// Called on the encoder queue, as the transport call it stands for was before.
+            let send: ([Data], Int64, @escaping () -> Void) -> Void
+        }
+        /// Clock (ms) of the local camera switch and of its pictures.
+        var videoClock: () -> Int64 = { VoiceV4OpusMediaBridge.wallMs() }
+        /// The transport call of one local BJPG picture, with its send time.
+        var sendBJPG: (VoiceV4RelayTransport?, Data, Int64) -> Void = { $0?.sendMedia($1, kind: 1, captureMs: $2) }
+        /// The BV01 output of this call's transport; nil when it cannot take a picture now.
+        var bv01Output: (VoiceV4RelayTransport?, Bool) -> BV01Output? = { transport, usesBV01 in
+            guard let transport,
+                  VoiceV4VideoFrameRule.mayEncode(videoUsesBV01: usesBV01, freeSlots: transport.videoSlots.free)
+            else { return nil }
+            return BV01Output(slots: transport.videoSlots) {
+                transport.sendReservedVideoFrame($0, captureMs: $1, onDropped: $2)
+            }
+        }
         /// Delay (ms) before a repeated camera-off control.
         var repeatLater: (Int, @escaping () -> Void) -> Void = { ms, work in
             DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(ms), execute: work)
@@ -1202,7 +1219,7 @@ final class VoiceV4HostCall {
     /// One BJPG picture of the local camera. It is stamped here, not later in the transport.
     func sendVideo(_ payload: Data) {
         guard let call, Self.current(call.eoa) else { return }
-        sendPicture(call) { captureMs in call.transport?.sendMedia(payload, kind: 1, captureMs: captureMs) }
+        sendPicture(call) { captureMs in system.sendBJPG(call.transport, payload, captureMs) }
     }
 
     /// The only way a local picture leaves. `localVideoChanged` runs on the main queue too, and the check and the
@@ -1210,9 +1227,9 @@ final class VoiceV4HostCall {
     /// every picture is later than the last "off". No lock is taken.
     private func sendPicture(_ call: Call, _ send: (Int64) -> Void) {
         guard !call.localVideoOff else { return }
-        let captureMs = max(VoiceV4OpusMediaBridge.wallMs(), call.lastVideoOffMs + 1)
+        let captureMs = max(system.videoClock(), call.lastVideoOffMs + 1)
         call.lastPictureMs = max(call.lastPictureMs, captureMs)
-        system.outgoingPicture(captureMs) { send(captureMs) }
+        send(captureMs)
     }
 
     /// Serial queue for BV01 encode and PLI response. Keeps the encoder off the main queue.
@@ -1244,10 +1261,8 @@ final class VoiceV4HostCall {
     }
 
     private func encodePicture(_ pixel: CVPixelBuffer, call: Call, captureMs: Int64) {
-        guard let bridge = call.opus, let transport = call.transport,
-              VoiceV4VideoFrameRule.mayEncode(videoUsesBV01: bridge.media.videoUsesBV01,
-                                              freeSlots: transport.videoSlots.free),
-              transport.videoSlots.reserve(VoiceV4VideoFrameRule.frameMaxPackets) else { return }
+        guard let output = system.bv01Output(call.transport, call.opus?.media.videoUsesBV01 == true),
+              output.slots.reserve(VoiceV4VideoFrameRule.frameMaxPackets) else { return }
         let sender = call.bv01Sender ?? BeamioVoiceBV01VideoSender()
         call.bv01Sender = sender
         Self.bv01Queue.async {
@@ -1255,13 +1270,13 @@ final class VoiceV4HostCall {
             do {
                 packets = try sender.packets(for: pixel, captureMs: UInt64(max(0, captureMs)), nowMs: captureMs)
             } catch {
-                transport.videoSlots.release(VoiceV4VideoFrameRule.frameMaxPackets)
+                output.slots.release(VoiceV4VideoFrameRule.frameMaxPackets)
                 return
             }
             let spare = VoiceV4VideoFrameRule.frameMaxPackets - packets.count
-            if spare > 0 { transport.videoSlots.release(spare) }
+            if spare > 0 { output.slots.release(spare) }
             guard !packets.isEmpty else { return }
-            transport.sendReservedVideoFrame(packets.map { Data($0) }, captureMs: captureMs) {
+            output.send(packets.map { Data($0) }, captureMs) {
                 // Post-encode drop (r3c): the next frame must be a keyframe; the SDK rate-limits the request.
                 Self.bv01Queue.async { _ = sender.respondToPli(nowMs: VoiceV4OpusMediaBridge.wallMs()) }
             }
@@ -1321,7 +1336,7 @@ final class VoiceV4HostCall {
         call.localVideoGeneration += 1
         let generation = call.localVideoGeneration
         // "Off" is never stamped before a picture already stamped; "on" is stamped after the last "off".
-        let at = max(VoiceV4OpusMediaBridge.wallMs(), enabled ? call.lastVideoOffMs + 1 : call.lastPictureMs)
+        let at = max(system.videoClock(), enabled ? call.lastVideoOffMs + 1 : call.lastPictureMs)
         if !enabled { call.lastVideoOffMs = at }
         var object: [String: Any] = [
             "type": enabled ? "voice_video_enable_v1" : "voice_video_disable_v1",
@@ -1340,11 +1355,6 @@ final class VoiceV4HostCall {
                 self.system.videoControl(call.transport, text)
             }
         }
-    }
-
-    func sendMedia(_ payload: Data, kind: UInt8) {
-        guard let call, Self.current(call.eoa) else { return }
-        call.transport?.sendMedia(payload, kind: kind)
     }
 
     func hangup(_ body: [String: Any]) -> Bool {

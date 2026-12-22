@@ -23,6 +23,7 @@ struct BeamioCallOwnershipTests {
 
         var endedUUIDs: [UUID] { actions.compactMap { ($0 as? CXEndCallAction)?.callUUID } }
         var startedUUIDs: [UUID] { actions.compactMap { ($0 as? CXStartCallAction)?.callUUID } }
+        var mutedUUIDs: [UUID] { actions.compactMap { ($0 as? CXSetMutedCallAction)?.callUUID } }
         var isBusy: Bool {
             guard let busy else { return false }
             return BeamioBusyRule.isBusy(busy, excludingCallId: "", excludingSessionId: "",
@@ -143,6 +144,106 @@ struct BeamioCallOwnershipTests {
         #expect(manager.clearGhostStickyBlockingNewReport(reason: "leftover"))
         #expect(phone.endedUUIDs.filter { $0 == own }.count == before + 1)
         #expect(!phone.endedUUIDs.contains(cellular.uuid))
+    }
+
+    // MARK: - Calls an earlier process left in CallKit
+
+    /// A call with this app's UUID prefix that the manager under test never made.
+    private func earlierCall() -> ListedCall { ListedCall(uuid: BeamioCallUUID.make()) }
+
+    @Test func callUUIDsAreVersion4WithTheFixedPrefix() {
+        let first = BeamioCallUUID.make()
+        let second = BeamioCallUUID.make()
+        #expect(first != second)
+        for uuid in [first, second] {
+            #expect(uuid.uuidString.hasPrefix("BEA31000-CA11-4"))
+            #expect("89AB".contains(Array(uuid.uuidString)[19]))
+            #expect(BeamioCallUUID.hasPrefix(uuid))
+        }
+        #expect(!BeamioCallUUID.hasPrefix(UUID(uuidString: "BEA31000-CA12-4000-8000-000000000000")!))
+    }
+
+    @Test func startEndsALeftoverAndNoOtherCall() {
+        let phone = Phone()
+        let cellular = ListedCall()
+        let old = earlierCall()
+        phone.calls = [cellular, old]
+        let manager = phone.manager()
+        #expect(phone.endedUUIDs == [old.uuid])
+        #expect(phone.suspends == 0)
+        // The other call is still busy; the ended leftover is not.
+        #expect(phone.isBusy)
+        phone.calls = [old]
+        #expect(!manager.isBusyExcluding(callId: "", sessionId: ""))
+    }
+
+    @Test func leftoverListedAfterStartIsEndedBeforeTheBusyAnswer() {
+        let phone = Phone()
+        let manager = phone.manager()
+        let old = earlierCall()
+        phone.calls = [old]
+        #expect(!manager.isBusyExcluding(callId: "", sessionId: ""))
+        #expect(phone.endedUUIDs == [old.uuid])
+    }
+
+    @Test func anotherCallListedAfterStartStaysAndIsBusy() {
+        let phone = Phone()
+        let manager = phone.manager()
+        phone.calls = [ListedCall()]
+        #expect(manager.isBusyExcluding(callId: "", sessionId: ""))
+        #expect(phone.endedUUIDs.isEmpty)
+    }
+
+    @Test func newDialEndsALeftoverAndNoOtherCall() async throws {
+        let phone = Phone()
+        let cellular = ListedCall()
+        phone.calls = [cellular]
+        let manager = phone.manager() // the start pass has run
+        let old = earlierCall()
+        phone.calls.append(old)
+        _ = try await dial(manager, phone, callId: newCallId())
+        #expect(phone.endedUUIDs == [old.uuid])
+        #expect(phone.suspends == 0)
+    }
+
+    @Test func ghostClearEndsALeftoverAndNoOtherCall() {
+        let phone = Phone()
+        let cellular = ListedCall()
+        phone.calls = [cellular]
+        let manager = phone.manager()
+        let old = earlierCall()
+        phone.calls.append(old)
+        #expect(manager.clearGhostStickyBlockingNewReport(reason: "leftover"))
+        #expect(phone.endedUUIDs == [old.uuid])
+    }
+
+    @Test func aLeftoverNeverSuspendsThePage() {
+        let phone = Phone()
+        phone.calls = [ListedCall()]
+        let manager = phone.manager()
+        phone.calls = [earlierCall()]
+        #expect(!manager.hasLiveOwnCall())
+        manager.forceSuspendToKeepLiveCallChrome(reason: "became-active")
+        #expect(phone.suspends == 0)
+    }
+
+    /// A call this process has just reported, still ringing, is not a leftover.
+    @Test func ownRingingCallSurvivesTheStartPass() async throws {
+        let phone = Phone()
+        let manager = phone.manager()
+        let callId = newCallId()
+        manager.reportIncoming(callId: callId, handle: "Beamio", sessionId: callId, mustReportForPushKit: true)
+        // The booking is one main-queue turn later; the UUID is read from a mute request for this call.
+        await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+        manager.requestMuted(callId: callId, sessionId: callId, muted: false)
+        let uuid = try #require(phone.mutedUUIDs.first)
+        defer { manager.end(callId: callId, sessionId: callId) }
+        #expect(BeamioCallUUID.hasPrefix(uuid))
+
+        phone.calls = [ListedCall(uuid: uuid, hasConnected: false)]
+        _ = manager.isBusyExcluding(callId: "", sessionId: "") // first look at a non-empty list
+        _ = manager.clearGhostStickyBlockingNewReport(reason: "ringing", incomingCallId: callId, incomingSessionId: callId)
+        #expect(phone.endedUUIDs.isEmpty)
     }
 
     /// The foreground handler lives in a view, so its branch is checked in the source.

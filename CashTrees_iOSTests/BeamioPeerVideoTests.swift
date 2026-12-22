@@ -64,12 +64,35 @@ struct BeamioPeerVideoGateTests {
 struct BeamioPeerVideoHostTests {
     private final class BundleToken {}
 
+    /// BV01 pictures handed to the transport call, recorded on the encoder queue.
+    nonisolated private final class BV01Log: @unchecked Sendable {
+        private let lock = NSLock()
+        private var sentTimes: [Int64] = []
+        private var written: [UInt64] = []
+        /// Send time given to the transport call, one per picture.
+        var times: [Int64] { lock.lock(); defer { lock.unlock() }; return sentTimes }
+        /// Capture time written into each packet header (8 bytes little endian at offset 16).
+        var headerTimes: [UInt64] { lock.lock(); defer { lock.unlock() }; return written }
+        func add(_ payloads: [Data], _ captureMs: Int64) {
+            lock.lock()
+            defer { lock.unlock() }
+            sentTimes.append(captureMs)
+            written += payloads.map { packet in
+                [UInt8](packet)[16..<24].reversed().reduce(0) { $0 << 8 | UInt64($1) }
+            }
+        }
+    }
+
     @MainActor private final class Screen {
         var states: [Bool] = []
         var pictures: [Data] = []
         var decoded = 0
         var sent: [String] = []
-        var stamps: [Int64] = []
+        /// Send times given to the BJPG transport call.
+        var bjpg: [Int64] = []
+        let bv01 = BV01Log()
+        /// A frozen camera clock; nil uses the real one.
+        var clockMs: Int64?
         var later: [(ms: Int, work: () -> Void)] = []
 
         func runLater() {
@@ -168,7 +191,16 @@ struct BeamioPeerVideoHostTests {
             system.peerVideo = { screen.states.append($0) }
             system.decodedVideo = { _ in screen.decoded += 1 }
             system.videoControl = { _, text in screen.sent.append(text) }
-            system.outgoingPicture = { captureMs, _ in screen.stamps.append(captureMs) }
+            system.videoClock = { screen.clockMs ?? VoiceV4OpusMediaBridge.wallMs() }
+            system.sendBJPG = { _, _, captureMs in screen.bjpg.append(captureMs) }
+            let slots = VoiceV4VideoSlots(limit: VoiceV4VideoFrameRule.frameMaxPackets * 4)
+            let log = screen.bv01
+            system.bv01Output = { _, _ in
+                VoiceV4HostCall.SystemIO.BV01Output(slots: slots) { payloads, captureMs, _ in
+                    log.add(payloads, captureMs)
+                    slots.release(payloads.count)
+                }
+            }
             system.repeatLater = { screen.later.append(($0, $1)) }
             let audio = VoiceV4HostCall.AudioIO(start: { _ in }, stop: {}, setMuted: { _ in }, play: { _ in })
             let host = VoiceV4HostCall(verification: VoiceV4FixtureGuardian.verification, system: system, audio: audio)
@@ -333,38 +365,44 @@ struct BeamioPeerVideoHostTests {
         }
     }
 
-    /// Lets the blocks already on the main queue run.
-    private func drainMain() async {
-        await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+    /// Waits for the encoder queue to hand over this many BV01 pictures.
+    private func bv01Pictures(_ screen: Screen, _ count: Int) async throws {
+        for _ in 0..<300 where screen.bv01.times.count < count { try await Task.sleep(for: .milliseconds(10)) }
     }
 
+    /// With the clock frozen: the send time reaches both transport calls unchanged, nothing leaves after "off", and
+    /// pictures after "on" are stamped after "off" although the clock has not moved.
     @Test func noLocalPictureLeavesAfterOffAndBothKindsLeaveAgainAfterOn() async throws {
         try await withHost { host, screen in
             let ids = try await ring(host)
             connect(host, ids)
+            let clock: Int64 = 5_000_000
+            screen.clockMs = clock
             let pixel = try greyPicture()
             host.sendVideo(Self.jpeg)
-            #expect(screen.stamps.count == 1, "BJPG leaves while the camera is on")
+            #expect(screen.bjpg == [clock], "the BJPG send time reaches the transport call unchanged")
             host.sendVideoPixelBuffer(pixel)
-            await drainMain()
-            #expect(screen.stamps.count == 2, "BV01 leaves while the camera is on")
+            try await bv01Pictures(screen, 1)
+            #expect(screen.bv01.times == [clock], "the BV01 send time reaches the transport call unchanged")
+            #expect(!screen.bv01.headerTimes.isEmpty)
+            #expect(screen.bv01.headerTimes.allSatisfy { $0 == UInt64(clock) }, "the packets carry the same time")
 
             host.sendVideoPixelBuffer(pixel) // queued by the camera, not yet run when it goes off
             host.localVideoChanged(enabled: false)
             host.sendVideo(Self.jpeg)
-            #expect(screen.stamps.count == 2, "no BJPG after off")
             host.sendVideoPixelBuffer(pixel)
-            await drainMain()
-            #expect(screen.stamps.count == 2, "no BV01 after off")
-            let offAt = try #require((screen.sentObjects.last?["at"] as? NSNumber)?.int64Value)
-            #expect(screen.stamps.allSatisfy { $0 <= offAt })
+            try await Task.sleep(for: .milliseconds(700))
+            #expect(screen.bjpg == [clock], "no BJPG after off")
+            #expect(screen.bv01.times == [clock], "no BV01 after off")
+            #expect((screen.sentObjects.last?["at"] as? NSNumber)?.int64Value == clock)
 
             host.localVideoChanged(enabled: true)
+            #expect((screen.sentObjects.last?["at"] as? NSNumber)?.int64Value == clock + 1)
             host.sendVideo(Self.jpeg)
             host.sendVideoPixelBuffer(pixel)
-            await drainMain()
-            #expect(screen.stamps.count == 4)
-            #expect(screen.stamps.suffix(2).allSatisfy { $0 > offAt })
+            try await bv01Pictures(screen, 2)
+            #expect(screen.bjpg == [clock, clock + 1])
+            #expect(screen.bv01.times == [clock, clock + 1])
         }
     }
 
