@@ -784,21 +784,53 @@ final class VoiceV4HostCall {
             return self.call === call && call.generation == generation && call.authorized &&
                 Self.current(eoa) && Self.now() < deadline
         }
-        relayIO(eoa, call.peer).routes { [weak self, weak call] table in
-            DispatchQueue.main.async {
-                guard let self, let call, valid(),
-                      let relays = VoiceV4RelayRule.pickAcceptRelays(table, sdk: VoiceV4RelaySDKPin.production) else {
-                    VoiceV4SilentLog.point("cold_relays_unavailable")
-                    if let call, self?.call === call { self?.finish(call, cause: .connectionLost) }
-                    return
-                }
+        // H46 rework: the route lookup and the verdict wait run in parallel on background queues, sharing one deadline
+        // of t0 + 8 s from this accept. The route lookup is not cut short by that deadline. createAccept runs on a
+        // background queue; its result returns to main and passes the admission gate before anything is used.
+        let acceptDeadlineMs = Self.now() + VoiceV4AcceptVerdictWait.defaultTimeoutMs
+        let callId = call.callId
+        let sessionId = call.sessionId
+        let join = DispatchGroup()
+        let verdictSlot = VoiceV4AcceptSlot<VoiceV4AcceptVerdictWait.Outcome>()
+        let tableSlot = VoiceV4AcceptSlot<[VoiceV4RelayTransport.Relay]>()
+        join.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            verdictSlot.set(VoiceV4AcceptVerdictWait.run(
+                timeoutMs: max(0, acceptDeadlineMs - Self.now()),
+                now: { Self.now() },
+                sleep: { Thread.sleep(forTimeInterval: Double($0) / 1000) },
+                latest: { BeamioCallKeyVerdictClose.latestVerdict(callId: callId, sessionId: sessionId) },
+                alive: { authorization.isValid() && Self.current(eoa) && Self.now() < deadline }))
+            join.leave()
+        }
+        join.enter()
+        relayIO(eoa, call.peer).routes { table in
+            tableSlot.set(table)
+            join.leave()
+        }
+        join.notify(queue: .main) { [weak self, weak call] in
+            let outcome = verdictSlot.get() ?? .timedOut
+            guard let self, let call, valid(),
+                  let relays = VoiceV4RelayRule.pickAcceptRelays(tableSlot.get() ?? [], sdk: VoiceV4RelaySDKPin.production) else {
+                VoiceV4SilentLog.point("cold_relays_unavailable")
+                if let call, self?.call === call { self?.finish(call, cause: .connectionLost) }
+                return
+            }
+            if VoiceV4AcceptVerdictWait.refusesCreate(outcome, closes: BeamioCallKeyVerdictClose.closes(verdict:)) {
+                VoiceV4SilentLog.point("cold_verdict_refused")
+                if self.call === call { self.finish(call, cause: .connectionLost) }
+                return
+            }
+            DispatchQueue.global(qos: .userInitiated).async {
                 self.answerFactory.create(offer: call.offer, eoa: eoa, generation: generation, relays: relays,
                     currentlyAuthorized: {
                         authorization.isValid() && Self.current(eoa) && Self.now() < deadline
                             && VoiceV4ColdAccept.keyUsable(eoa: eoa)
                     }) { result in
                     DispatchQueue.main.async {
-                        guard valid(), let identity = call.identity,
+                        guard VoiceV4AcceptResultGate.admits(sameCall: self.call === call, alive: valid(),
+                                                             nonPass: BeamioCallKeyVerdictClose.isNonPassNow(callId: callId, sessionId: sessionId)),
+                              let identity = call.identity,
                               let digest = BeamioVoiceV4.offerSignatureSHA256(call.offer),
                               case .success(let accept) = result else {
                             VoiceV4SilentLog.point("cold_accept_not_signed")
@@ -1644,5 +1676,66 @@ final class VoiceV4ColdAcceptUplink {
 enum VoiceV4SilentLog {
     static func point(_ code: String) {
         NSLog("[VoiceV4] silent point=%@", code)
+    }
+}
+
+/// H46 rework: the verdict wait of a cold accept. Polls on a background queue. The clock, the sleep, the verdict and the
+/// liveness are parameters, so the tests drive it with an injected clock.
+enum VoiceV4AcceptVerdictWait {
+    enum Outcome: Equatable {
+        case verdict(String)
+        case timedOut
+        case cancelled
+    }
+
+    /// The most the accept waits for the first verdict (t0 + 8 s). Route lookup is not bounded by it.
+    static let defaultTimeoutMs: Int64 = 8_000
+
+    static func run(timeoutMs: Int64, pollMs: Int64 = 50, now: () -> Int64, sleep: (Int64) -> Void,
+                    latest: () -> String?, alive: () -> Bool) -> Outcome {
+        let until = now() + timeoutMs
+        while true {
+            if !alive() { return .cancelled }
+            if let verdict = latest() { return .verdict(verdict) }
+            let left = until - now()
+            if left <= 0 { return .timedOut }
+            sleep(min(pollMs, left))
+        }
+    }
+
+    /// Whether the accept stops without creating: a cancelled call, or a deny verdict. unconfirmed and pass go on
+    /// (the SDK rechecks an unconfirmed key itself, at most 4 s).
+    static func refusesCreate(_ outcome: Outcome, closes: (String) -> Bool) -> Bool {
+        switch outcome {
+        case .cancelled: return true
+        case .timedOut: return false
+        case .verdict(let verdict): return verdict != "unconfirmed" && closes(verdict)
+        }
+    }
+}
+
+/// H46 rework: the admission gate for a createAccept result that returned to main. A result is used only while the
+/// same call is live and its current verdict is not non-pass; otherwise it is dropped and the call is finished.
+enum VoiceV4AcceptResultGate {
+    static func admits(sameCall: Bool, alive: Bool, nonPass: Bool) -> Bool {
+        sameCall && alive && !nonPass
+    }
+}
+
+/// A lock-protected single value handed from a background queue to the main join.
+final class VoiceV4AcceptSlot<T> {
+    private let lock = NSLock()
+    private var value: T?
+
+    func set(_ newValue: T) {
+        lock.lock()
+        value = newValue
+        lock.unlock()
+    }
+
+    func get() -> T? {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
     }
 }

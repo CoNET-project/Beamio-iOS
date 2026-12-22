@@ -29,6 +29,9 @@ enum BeamioCallKeyVerdictClose {
 	/// Calls whose current verdict is non-pass. A passing verdict clears the mark. Read by the listen path and the report entry.
 	private static var nonPass: Set<String> = []
 	private static var nonPassOrder: [String] = []
+	/// The latest verdict announced per call, pass or not. Read by the accept wait (`latestVerdict`).
+	private static var verdictByKey: [String: String] = [:]
+	private static var verdictOrder: [String] = []
 
 	/// Whether a verdict closes the ringing call.
 	static func closes(verdict: String) -> Bool {
@@ -138,12 +141,32 @@ enum BeamioCallKeyVerdictClose {
 	/// Records one announced verdict. A non-pass verdict marks the call non-pass and closes it once CallKit holds it.
 	/// A passing verdict clears the non-pass mark and drops a kept verdict of that call, so the call may ring again.
 	static func observe(callId: String, sessionId: String, verdict: String) {
+		recordVerdict("\(callId)|\(sessionId)", verdict)
 		guard closes(verdict: verdict) else {
 			clearNonPass(callId: callId, sessionId: sessionId)
 			return
 		}
 		markNonPass("\(callId)|\(sessionId)")
 		handle(callId: callId, sessionId: sessionId, verdict: verdict)
+	}
+
+	/// The latest verdict announced for this call, pass or not. Read-only.
+	static func latestVerdict(callId: String, sessionId: String) -> String? {
+		lock.lock()
+		defer { lock.unlock() }
+		return verdictByKey["\(callId)|\(sessionId)"]
+	}
+
+	private static func recordVerdict(_ key: String, _ verdict: String) {
+		lock.lock()
+		defer { lock.unlock() }
+		if verdictByKey[key] == nil {
+			verdictOrder.append(key)
+			if verdictOrder.count > rememberLimit {
+				verdictByKey.removeValue(forKey: verdictOrder.removeFirst())
+			}
+		}
+		verdictByKey[key] = verdict
 	}
 
 	/// Whether the current verdict of this call is non-pass. Read-only.
