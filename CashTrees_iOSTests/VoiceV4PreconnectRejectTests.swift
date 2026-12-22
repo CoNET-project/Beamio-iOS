@@ -1656,6 +1656,50 @@ struct VoiceV4PreconnectRejectTests {
         }
     }
 
+    // MARK: H43 B2 — the page's endSystemCall does not end a natively answered call
+
+    @Test func pageEndSystemCallLeavesANativelyAnsweredCallRunning() async throws {
+        try await withLateMountCall(mountBeforeAnswer: true) { host, probe, callId, _ in
+            let sessionId = probe.ringSessionId
+            // Answered, accept not sent yet.
+            #expect(host.keepsNativeAnswerFromPage(callId: callId, sessionId: sessionId))
+            await acceptNatively(probe)
+            #expect(host.keepsNativeAnswerFromPage(callId: callId, sessionId: sessionId))
+            // Connected.
+            try await announceCaller(probe, channels: ["ev", "eV"])
+            #expect(await Self.waitFor(10) { probe.connectedCount == 1 }, "active")
+            #expect(host.keepsNativeAnswerFromPage(callId: callId, sessionId: sessionId))
+            #expect(probe.endCount == 0)
+            #expect(host.owns(callId: callId, sessionId: sessionId))
+            // Another call is not covered.
+            #expect(!host.keepsNativeAnswerFromPage(callId: Self.lateMountHex32(), sessionId: sessionId))
+            #expect(!host.keepsNativeAnswerFromPage(callId: callId, sessionId: Self.lateMountHex32()))
+            // The native hang-up still ends it.
+            #expect(host.hangUpFromCallScreen(callId: callId, sessionId: sessionId))
+            #expect(probe.endCount == 1)
+            #expect(!host.keepsNativeAnswerFromPage(callId: callId, sessionId: sessionId))
+        }
+    }
+
+    /// Sign-out and account switch do not go through `endSystemCall`, and a call whose account is no longer current is
+    /// not kept from it either. Ringing and page-answered calls behave as before.
+    @Test func pageEndSystemCallIsNotHeldBackForOtherCalls() async throws {
+        try await withLateMountCall { host, probe, callId, _ in
+            let sessionId = probe.ringSessionId
+            BeamioNativeAccountPointer.clear()
+            #expect(!host.keepsNativeAnswerFromPage(callId: callId, sessionId: sessionId))
+            BeamioNativeAccountPointer.set("0x" + String(repeating: "e", count: 40))
+            #expect(!host.keepsNativeAnswerFromPage(callId: callId, sessionId: sessionId))
+        }
+        try await withLateMountCall(answer: false) { host, probe, callId, _ in
+            #expect(!host.keepsNativeAnswerFromPage(callId: callId, sessionId: probe.ringSessionId))
+        }
+        try await withLateMountCall(mountBeforeAnswer: true, appActive: true) { host, probe, callId, _ in
+            #expect(await Self.waitFor { probe.pageUnlockCount >= 1 }, "page path")
+            #expect(!host.keepsNativeAnswerFromPage(callId: callId, sessionId: probe.ringSessionId))
+        }
+    }
+
     /// A cold passcode account: the gate is stubbed open so that only the missing key closes the path. The page unlocks as
     /// before; nothing goes up and the call is not ended.
     @Test func coldPasscodeAccountWithoutAKeyStaysOnThePageAndEndsNothing() async throws {

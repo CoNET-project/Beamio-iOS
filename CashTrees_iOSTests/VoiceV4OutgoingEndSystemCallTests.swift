@@ -71,6 +71,8 @@ struct VoiceV4OutgoingEndSystemCallTests {
     /// RED before the fix: the web end ends our unconnected outgoing call once, and that ends the system call.
     @Test @MainActor func unconnectedOutgoingRingIsEndedByTheWebEnd() async throws {
         try await withOutgoingRing { host, probe, callId, sessionId in
+            // H43 B2: the native-answer rule is for callee calls only.
+            #expect(!host.keepsNativeAnswerFromPage(callId: callId, sessionId: sessionId))
             #expect(host.cancelOutgoingBeforeSetup(callId: callId, sessionId: sessionId))
             #expect(probe.count(callId) == 1)
             #expect(!host.owns(callId: callId, sessionId: sessionId))
