@@ -1236,6 +1236,79 @@ struct VoiceV4RelayAnnounceTests {
         }
     }
 
+    /// H45 (第七十一款 ①): capability announces and keyframe requests keep their own in-flight limit of 8 while two audio
+    /// frames are in flight. Once the limit is full, further control text is dropped; audio is not changed by this.
+    @Test func controlFramesLeaveWhileAudioFramesAreInFlight() async throws {
+        try await VoiceV4FixtureGuardian.withInstalledAsync {
+            let (offer, accept) = try fixture()
+            let calleeEoa = try #require(accept["from"] as? String)
+            let evArmor = try #require((accept["ev"] as? [String: Any])?["relayArmor"] as? String)
+            try await withRealCalleeG2(calleeEoa: calleeEoa, armor: evArmor, reqId: 9046) {
+                let rtSession = try #require(VoiceV4RuntimeSession(role: .callee, offer: offer, accept: accept,
+                    eoa: calleeEoa, generation: String(repeating: "f", count: 32), nowMs: Self.nowMs,
+                    verification: VoiceV4FixtureGuardian.verification))
+                let ids = try await calleeListenIds()
+                let table = try fixtureCalleeTable(offer, accept)
+                let link = LinkBox()
+                link.routes = table.routes
+                link.mediaEntries = table.routes + [relay("ENTRY-1")]
+                let held = HeldPreparations()
+                var io = linkIO(link)
+                io.prepareMedia = { _, _, done in held.hold(done) }
+                let events = EventBox()
+                let transport = VoiceV4RelayTransport(session: rtSession, deadlineMs: realNowMs() + 120_000,
+                    io: io, listenPick: table.listenPick) { events.append($0) }
+                transport.start()
+                defer { held.releaseAll(); transport.stop() }
+                #expect(await waitUntil(seconds: 10) { link.listens.count == 2 })
+                #expect(try await driveCalleeActive(link: link, events: events, ids: ids, offer: offer, accept: accept))
+
+                transport.sendMedia(Data([1]), kind: 0)
+                transport.sendMedia(Data([2]), kind: 0)
+                #expect(await waitUntil(seconds: 3) { held.count == 2 })
+                transport.sendControl(Data([3]))
+                #expect(await waitUntil(seconds: 3) { held.count == 3 })
+                for byte in 4...8 { transport.sendControl(Data([UInt8(byte)])) }
+                #expect(await waitUntil(seconds: 3) { held.count == 8 })
+                transport.sendControl(Data([9]))
+                #expect(await waitUntil(seconds: 1) { held.count > 8 } == false)
+            }
+        }
+    }
+
+    /// H45 (第七十一款 ①): audio keeps its own default limit of 8 in flight; the ninth audio frame is not sent.
+    @Test func audioKeepsItsInFlightLimitOfEight() async throws {
+        try await VoiceV4FixtureGuardian.withInstalledAsync {
+            let (offer, accept) = try fixture()
+            let calleeEoa = try #require(accept["from"] as? String)
+            let evArmor = try #require((accept["ev"] as? [String: Any])?["relayArmor"] as? String)
+            try await withRealCalleeG2(calleeEoa: calleeEoa, armor: evArmor, reqId: 9047) {
+                let rtSession = try #require(VoiceV4RuntimeSession(role: .callee, offer: offer, accept: accept,
+                    eoa: calleeEoa, generation: String(repeating: "d", count: 32), nowMs: Self.nowMs,
+                    verification: VoiceV4FixtureGuardian.verification))
+                let ids = try await calleeListenIds()
+                let table = try fixtureCalleeTable(offer, accept)
+                let link = LinkBox()
+                link.routes = table.routes
+                link.mediaEntries = table.routes + [relay("ENTRY-1")]
+                let held = HeldPreparations()
+                var io = linkIO(link)
+                io.prepareMedia = { _, _, done in held.hold(done) }
+                let events = EventBox()
+                let transport = VoiceV4RelayTransport(session: rtSession, deadlineMs: realNowMs() + 120_000,
+                    io: io, listenPick: table.listenPick) { events.append($0) }
+                transport.start()
+                defer { held.releaseAll(); transport.stop() }
+                #expect(await waitUntil(seconds: 10) { link.listens.count == 2 })
+                #expect(try await driveCalleeActive(link: link, events: events, ids: ids, offer: offer, accept: accept))
+
+                for byte in 1...9 { transport.sendMedia(Data([UInt8(byte)]), kind: 0) }
+                #expect(await waitUntil(seconds: 3) { held.count == 8 })
+                #expect(await waitUntil(seconds: 1) { held.count > 8 } == false)
+            }
+        }
+    }
+
     private func fixtureCalleeTable(_ offer: [String: Any], _ accept: [String: Any]) throws -> (routes: [BeamioVoiceV3.Relay], listenPick: [String: String]) {
         let cv = try #require(offer["cv"] as? [String: Any])
         let cV = try #require(offer["cV"] as? [String: Any])
