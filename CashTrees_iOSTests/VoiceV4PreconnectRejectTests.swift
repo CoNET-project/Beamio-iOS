@@ -1303,6 +1303,22 @@ struct VoiceV4PreconnectRejectTests {
         var uplinkCount: Int { lock.lock(); defer { lock.unlock() }; return uplinks.count }
         var pageAcceptCount: Int { lock.lock(); defer { lock.unlock() }; return pageAccepts }
         var pageUnlockCount: Int { lock.lock(); defer { lock.unlock() }; return pageUnlocks }
+        private var failedEnds = 0
+        private var legacyEnds = 0
+        private var builds = 0
+        private var heldRoutes: (([BeamioVoiceV3.Relay]) -> Void)?
+        func noteFailedEnd() { lock.lock(); failedEnds += 1; lock.unlock() }
+        func noteLegacyEnd() { lock.lock(); legacyEnds += 1; lock.unlock() }
+        func noteBuild() { lock.lock(); builds += 1; lock.unlock() }
+        var failedEndCount: Int { lock.lock(); defer { lock.unlock() }; return failedEnds }
+        var legacyEndCount: Int { lock.lock(); defer { lock.unlock() }; return legacyEnds }
+        var buildCount: Int { lock.lock(); defer { lock.unlock() }; return builds }
+        /// Keeps the route lookup pending: the callback is taken here and run by releaseRoutes.
+        func holdRoutes(_ done: @escaping ([BeamioVoiceV3.Relay]) -> Void) { lock.lock(); heldRoutes = done; lock.unlock() }
+        func releaseRoutes(_ table: [BeamioVoiceV3.Relay]) {
+            lock.lock(); let done = heldRoutes; heldRoutes = nil; lock.unlock()
+            done?(table)
+        }
     }
 
     nonisolated private static func lateMountHex32() -> String {
@@ -1364,6 +1380,8 @@ struct VoiceV4PreconnectRejectTests {
     private func withLateMountCall(keys: CalleeKeys = .keyRecord, gate: BeamioConetChatModule.NativeGate? = .g2,
                                    mountBeforeAnswer: Bool = false, appActive: Bool = false,
                                    answer: Bool = true, ttlMs: Int64 = 120_000, nodeTable: Bool = false,
+                                   preVerdict: String? = nil, holdRoutes: Bool = false, denyDuringBuild: Bool = false,
+                                   deliverJudgedVerdict: Bool = false,
                                    _ body: (VoiceV4HostCall, LateMountProbe, String, () -> Void) async throws -> Void) async throws {
         typealias Gate = VoiceV4ColdAccept
         let probe = LateMountProbe()
@@ -1378,7 +1396,8 @@ struct VoiceV4PreconnectRejectTests {
             hasCall: { false }, isRinging: { _, _ in false },
             report: { _, _, done in done(nil) }, start: { _, _, _ in },
             connected: { _, _, _ in probe.noteConnected() }, closeSurface: { _ in }, deactivateAudio: {},
-            end: { _, _ in probe.noteEnd() }, legacyEnded: { _, _ in probe.noteEnd() }, mediaReceived: { _, _ in })
+            end: { _, _ in probe.noteEnd() }, endFailed: { _, _ in probe.noteFailedEnd() },
+            legacyEnded: { _, _ in probe.noteLegacyEnd(); probe.noteEnd() }, mediaReceived: { _, _ in })
         let audio = VoiceV4HostCall.AudioIO(start: { _ in }, stop: {}, setMuted: { _ in }, play: { _ in })
         try await VoiceHostPointerGate.run {
             let savedGate = Gate.gate
@@ -1397,8 +1416,21 @@ struct VoiceV4PreconnectRejectTests {
                 probe.noteAccept(pending["accept"] as? [String: Any] ?? [:])
             }
             let savedAccount = BeamioNativeAccountPointer.get()
-            let host = VoiceV4HostCall(verification: VoiceV4FixtureGuardian.verification, system: system, audio: audio,
-                relayIO: { _, _ in Self.lateMountIO(probe) })
+            // Counts the accept builds; denyDuringBuild records a deny inside the create's own window, before the real build.
+            let base = VoiceV4FixtureGuardian.verification
+            let counted = VoiceV4VerificationDependency(
+                verifyOffer: base.verifyOffer, verifyAccept: base.verifyAccept,
+                verifyReceivedAccept: base.verifyReceivedAccept,
+                buildVerifiedAccept: { offer, ev, eV, callee, generation, current, createdAt, nowMs in
+                    probe.noteBuild()
+                    if denyDuringBuild {
+                        BeamioCallKeyVerdictClose.observe(callId: callId, sessionId: sessionId, verdict: "deny_mismatch")
+                    }
+                    return base.buildVerifiedAccept(offer, ev, eV, callee, generation, current, createdAt, nowMs)
+                },
+                verifyOfferFailureCode: base.verifyOfferFailureCode)
+            let host = VoiceV4HostCall(verification: counted, system: system, audio: audio,
+                relayIO: { _, _ in Self.lateMountIO(probe, hold: holdRoutes) })
             try await VoiceV4FixtureGuardian.withInstalledAsync {
                 BeamioNativeAccountPointer.set(eoa)
                 BeamioNativeAccountPointer.acceptRun(eoa)
@@ -1431,6 +1463,19 @@ struct VoiceV4PreconnectRejectTests {
             let verdict = BeamioCallerKeyJudge.judge(callerEoa: BeamioNativeEthSigner.address(privateKey: [UInt8](repeating: 0x11, count: 32))!.lowercased(),
                                                      localEoa: eoa, callId: callId, sessionId: sessionId, now: Date())
             try #require(verdict.passes)
+            if deliverJudgedVerdict {
+                // The judged verdict goes to the shell the way the SDK announces it: through the shell observer when the app
+                // registered one (it dispatches to the main queue), otherwise straight to the close record.
+                let rawVerdict = verdict.rawValue
+                let judgedCaller = BeamioNativeEthSigner.address(privateKey: [UInt8](repeating: 0x11, count: 32))!.lowercased()
+                if let observer = BeamioConetChatModule.callKeyVerdictObserver {
+                    observer(callId, sessionId, judgedCaller, rawVerdict)
+                    #expect(await Self.waitFor { BeamioCallKeyVerdictClose.latestVerdict(callId: callId, sessionId: sessionId) == rawVerdict },
+                            "the registered shell observer recorded the judged verdict")
+                } else {
+                    BeamioCallKeyVerdictClose.observe(callId: callId, sessionId: sessionId, verdict: rawVerdict)
+                }
+            }
                 defer {
                     host.systemReset()
                     if nodeTable { Self.endNodeTableSession(eoa: eoa, restoring: savedRoster) }
@@ -1465,6 +1510,7 @@ struct VoiceV4PreconnectRejectTests {
                 }
                 try #require(host.owns(callId: callId, sessionId: sessionId))
                 probe.noteRing(sessionId)
+                if let preVerdict { BeamioCallKeyVerdictClose.observe(callId: callId, sessionId: sessionId, verdict: preVerdict) }
                 if answer { try #require(host.answered(callId: callId, sessionId: sessionId)) }
                 try await body(host, probe, callId, mount)
             }
@@ -1506,11 +1552,11 @@ struct VoiceV4PreconnectRejectTests {
         }
     }
 
-    nonisolated private static func lateMountIO(_ probe: LateMountProbe) -> VoiceV4RelayTransport.IO {
+    nonisolated private static func lateMountIO(_ probe: LateMountProbe, hold: Bool = false) -> VoiceV4RelayTransport.IO {
         VoiceV4RelayTransport.IO(
             routes: { done in
                 probe.noteLookup()
-                done(Self.fixtureRelayTable())
+                if hold { probe.holdRoutes(done) } else { done(Self.fixtureRelayTable()) }
             },
             listen: { _, body, onMessage, onClose, _ in
                 probe.noteListen(sid: body["sessionId"] as? String ?? "", onMessage: onMessage, onClose: onClose)
@@ -1754,8 +1800,43 @@ struct VoiceV4PreconnectRejectTests {
 
     /// H38 r5 positive: a confirmed cold call with no page. The native accept goes up once when the listens are ready; the late page
     /// mounts afterwards, and a repeated ready from the same listens posts nothing more (one valid accept in total).
+    // MARK: H46 M1 — the cold accept's deny and create-window paths, at the real call site
+
+    /// A deny recorded while the routes are still pending ends the call failed at once; no accept is built, and the late
+    /// routes start no listen.
+    @Test func aDenyBeforeTheRoutesReturnEndsTheCallWithoutBuildingAnAccept() async throws {
+        try await withLateMountCall(answer: false, holdRoutes: true) { host, probe, callId, _ in
+            let sessionId = probe.ringSessionId
+            BeamioCallKeyVerdictClose.observe(callId: callId, sessionId: sessionId, verdict: "deny_mismatch")
+            try #require(host.answered(callId: callId, sessionId: sessionId))
+            #expect(await Self.waitFor(10) { probe.failedEndCount == 1 }, "the deny ends the call failed before the routes return")
+            #expect(probe.legacyEndCount == 1, "the page is told the call ended, once")
+            #expect(probe.buildCount == 0, "no accept is built")
+            probe.releaseRoutes(Self.fixtureRelayTable())
+            try? await Task.sleep(for: .milliseconds(300))
+            #expect(probe.listenCount == 0, "the late routes start no listen")
+            #expect(probe.uplinkCount == 0)
+            #expect(probe.buildCount == 0)
+            #expect(probe.failedEndCount == 1)
+            #expect(probe.legacyEndCount == 1)
+        }
+    }
+
+    /// A deny that arrives while the accept is being built drops the result: nothing listens, and the call ends failed once.
+    @Test func aDenyWhileTheAcceptIsBuiltEndsTheCallWithoutListening() async throws {
+        try await withLateMountCall(preVerdict: "pass_same", denyDuringBuild: true) { _, probe, _, _ in
+            #expect(await Self.waitFor(10) { probe.failedEndCount == 1 }, "the call ends failed")
+            #expect(await Self.waitFor(10) { probe.buildCount == 1 }, "the accept was built once")
+            try? await Task.sleep(for: .milliseconds(300))
+            #expect(probe.listenCount == 0, "no listen starts for a call denied while it is built")
+            #expect(probe.uplinkCount == 0)
+            #expect(probe.failedEndCount == 1)
+            #expect(probe.legacyEndCount == 1)
+        }
+    }
+
     @Test func confirmedColdCallPostsExactlyOneNativeAcceptAndTheLatePageAddsNone() async throws {
-        try await withLateMountCall { _, probe, _, mount in
+        try await withLateMountCall(deliverJudgedVerdict: true) { _, probe, _, mount in
             #expect(await Self.waitFor { probe.listenCount == 2 })
             probe.fireReady()
             #expect(await Self.waitFor { probe.uplinkCount == 1 })
@@ -1770,7 +1851,7 @@ struct VoiceV4PreconnectRejectTests {
     // MARK: - H43: the app is not active and the page is already mounted
 
     @Test func lockedScreenAnswerWithAResidentPageGoesUpNativelyOnce() async throws {
-        try await withLateMountCall(mountBeforeAnswer: true) { host, probe, callId, _ in
+        try await withLateMountCall(mountBeforeAnswer: true, deliverJudgedVerdict: true) { host, probe, callId, _ in
             #expect(await Self.waitFor { probe.listenCount == 2 })
             probe.fireReady()
             #expect(await Self.waitFor { probe.uplinkCount == 1 })
@@ -1803,7 +1884,7 @@ struct VoiceV4PreconnectRejectTests {
     /// accept is built past `currentlyAuthorized`, which reads the same key rule.
     @Test func passcodeStatesWithAUsableKeyGoUpNativelyOnceFromAResidentPage() async throws {
         for keys in [CalleeKeys.keyRecord, CalleeKeys.passcodeUnlocked] {
-            try await withLateMountCall(keys: keys, mountBeforeAnswer: true) { _, probe, _, _ in
+            try await withLateMountCall(keys: keys, mountBeforeAnswer: true, deliverJudgedVerdict: true) { _, probe, _, _ in
                 let standing = BeamioPasscodeSession.shared.persistedStanding(eoa: VoiceV4FixtureGuardian.calleeEoa)
                 #expect(standing == (keys == .passcodeUnlocked ? .locked : .unknown))
                 #expect(await Self.waitFor { probe.listenCount == 2 }, "native accept path")
@@ -1839,7 +1920,7 @@ struct VoiceV4PreconnectRejectTests {
     }
 
     @Test func repeatedAnswerAndLatePageCommandsAfterTheNativeCommitDoNothing() async throws {
-        try await withLateMountCall(mountBeforeAnswer: true) { host, probe, callId, _ in
+        try await withLateMountCall(mountBeforeAnswer: true, deliverJudgedVerdict: true) { host, probe, callId, _ in
             #expect(await Self.waitFor { probe.listenCount == 2 })
             probe.fireReady()
             #expect(await Self.waitFor { probe.uplinkCount == 1 })
@@ -1889,7 +1970,7 @@ struct VoiceV4PreconnectRejectTests {
     @Test func pageLossAndForegroundRecoveryNeitherEndNorResendTheNativeCall() async throws {
         typealias Gate = VoiceV4ColdAccept
         for resident in [true, false] {
-            try await withLateMountCall(mountBeforeAnswer: resident) { host, probe, callId, mount in
+            try await withLateMountCall(mountBeforeAnswer: resident, deliverJudgedVerdict: true) { host, probe, callId, mount in
                 #expect(await Self.waitFor { probe.listenCount == 2 })
                 // Page lost while the call is still being set up.
                 host.pageGone()

@@ -61,6 +61,14 @@ struct BeamioCallOwnershipTests {
         UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
     }
 
+    /// Rebuilds the shared provider so its own delegate takes system transactions again. Call only after the case's own
+    /// call has ended: recreateProvider returns at once, without rebuilding, while a live call is still listed.
+    private func recreateSharedProvider() async {
+        await withCheckedContinuation { done in
+            BeamioVoipIncomingBootstrap.shared.callKit.recreateProvider { done.resume() }
+        }
+    }
+
     @Test func onlyAnotherAppsCall_isBusyButNeverSuspendedForOrEnded() throws {
         let phone = Phone()
         let cellular = ListedCall()
@@ -277,7 +285,9 @@ struct BeamioCallOwnershipTests {
 
         let old = earlierCall()
         phone.calls = [old]
-        manager.provider(CXProvider(configuration: CXProviderConfiguration()), perform: CXEndCallAction(call: old.uuid))
+        let bare = CXProvider(configuration: CXProviderConfiguration())
+        manager.provider(bare, perform: CXEndCallAction(call: old.uuid))
+        bare.invalidate()
         // Ending the leftover itself publishes the busy snapshot again, from the state the action left.
         _ = manager.clearGhostStickyBlockingNewReport(reason: "republish")
         try await Task.sleep(for: .milliseconds(100))
@@ -286,6 +296,7 @@ struct BeamioCallOwnershipTests {
 
         phone.calls = []
         try await endRinging(manager, callId: callId, uuid: uuid)
+        await recreateSharedProvider()
     }
 
     /// The foreground handler lives in a view, so its branch is checked in the source.
@@ -294,5 +305,22 @@ struct BeamioCallOwnershipTests {
         try #require(!source.isEmpty)
         #expect(source.contains("} else if ck.hasLiveOwnCall() {"))
         #expect(!source.contains("ck.hasLiveCallKitCall()"))
+    }
+
+    /// H46 T4: a user answer while the cold offer is still awaited keeps the call answered, so a non-pass verdict does not
+    /// dismiss it silently. Control N4 drops the answered mark written at the cold wait; this case must then go red.
+    @Test func answerWhileTheColdOfferIsAwaitedKeepsTheCallAnswered() async throws {
+        let phone = Phone()
+        let manager = phone.manager()
+        let callId = newCallId()
+        let uuid = try await reportRinging(manager, phone, callId: callId)
+        let bare = CXProvider(configuration: CXProviderConfiguration())
+        manager.provider(bare, perform: CXAnswerCallAction(call: uuid))
+        bare.invalidate()
+        #expect(!manager.dismissIncomingSystemCall(callId: callId, sessionId: callId),
+                "an answered call is not dismissed by a non-pass verdict while the cold offer is awaited")
+        #expect(phone.endedUUIDs.isEmpty)
+        try await endRinging(manager, callId: callId, uuid: uuid)
+        await recreateSharedProvider()
     }
 }
