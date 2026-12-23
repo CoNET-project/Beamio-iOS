@@ -16,8 +16,8 @@ fi
 # Fail-closed: the SDK directory is read from the project's own ConetChatSDK package reference, not from a fixed path.
 # Pin (formal release tag v0.2.11 of chat-sdk-ios): the PUSHED SDK commit 0f737c18b357406800637c574d3a377f352a7bf6, read back from the remote main and the tag.
 # Formal tag pin. Relay-key checks below are unchanged.
-pin_commit="460d096cdbf5e0d587b3231df75280263770b17d"
-pin_tag="v0.2.13"
+pin_commit="d2884ce2602c60f49622567c05049834a1926119"
+pin_tag="v0.2.14"
 script_root="$(cd "$(dirname "$0")/.." && pwd -P)"
 pbxproj="$script_root/CashTrees_iOS.xcodeproj/project.pbxproj"
 if [[ ! -r "$pbxproj" ]]; then
