@@ -206,6 +206,16 @@ struct H46AcceptVerdictWaitTests {
         #expect(!refuses(.timedOut))
     }
 
+    /// T1 (review r2): the first verdict is unconfirmed and the SDK recheck passes. The shell announces no pass for a
+    /// recheck, so the accept result must still be admitted. Red on eb12c1bf: the result gate reads the non-pass mark.
+    @Test func unconfirmedThenRecheckPassAccepts() {
+        let callId = "h46t1" + String(UUID().uuidString.prefix(8)).lowercased()
+        BeamioCallKeyVerdictClose.observe(callId: callId, sessionId: callId, verdict: "unconfirmed")
+        #expect(VoiceV4AcceptResultGate.admits(sameCall: true, alive: true,
+                nonPass: BeamioCallKeyVerdictClose.isNonPassNow(callId: callId, sessionId: callId)),
+                "an accept whose recheck passed was dropped because the first verdict was unconfirmed")
+    }
+
     @Test func aResultOfACallHungUpOrChangedIsDiscarded() {
         #expect(VoiceV4AcceptResultGate.admits(sameCall: true, alive: true, nonPass: false))
         #expect(!VoiceV4AcceptResultGate.admits(sameCall: true, alive: false, nonPass: false),
@@ -216,4 +226,3 @@ struct H46AcceptVerdictWaitTests {
                 "a non-pass verdict that arrived during createAccept must drop the result")
     }
 }
-
