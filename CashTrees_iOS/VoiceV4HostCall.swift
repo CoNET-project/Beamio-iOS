@@ -1,3 +1,4 @@
+import CallKit
 import ConetChatSDK
 import CoreImage
 import Foundation
@@ -124,6 +125,8 @@ final class VoiceV4HostCall {
         var closeSurface: (String) -> Void
         var deactivateAudio: () -> Void
         var end: (String, String) -> Void
+        /// Ends the system call as failed (CXCallEndedReason.failed). The default is the production CallKit primitive.
+        var endFailed: (String, String) -> Void = { BeamioVoipIncomingBootstrap.shared.callKit.endV4(callId: $0, sessionId: $1, reason: .failed) }
         var legacyEnded: (String, String) -> Void
         /// Page event for an outcome the page must show (callRejected, callBusy, callTimedOut). Goes through the page
         /// bridge only, so no CallKit or uplink side effect.
@@ -795,12 +798,20 @@ final class VoiceV4HostCall {
         let tableSlot = VoiceV4AcceptSlot<[VoiceV4RelayTransport.Relay]>()
         join.enter()
         DispatchQueue.global(qos: .userInitiated).async {
-            verdictSlot.set(VoiceV4AcceptVerdictWait.run(
+            let outcome = VoiceV4AcceptVerdictWait.run(
                 timeoutMs: max(0, acceptDeadlineMs - Self.now()),
                 now: { Self.now() },
                 sleep: { Thread.sleep(forTimeInterval: Double($0) / 1000) },
                 latest: { BeamioCallKeyVerdictClose.latestVerdict(callId: callId, sessionId: sessionId) },
-                alive: { authorization.isValid() && Self.current(eoa) && Self.now() < deadline }))
+                alive: { authorization.isValid() && Self.current(eoa) && Self.now() < deadline })
+            verdictSlot.set(outcome)
+            if VoiceV4AcceptVerdictWait.refusesCreate(outcome, closes: BeamioCallKeyVerdictClose.closes(verdict:)) {
+                DispatchQueue.main.async { [weak self, weak call] in
+                    guard let self, let call, self.call === call else { return }
+                    VoiceV4SilentLog.point("cold_verdict_refused")
+                    self.finish(call, cause: nil, systemFailed: true)
+                }
+            }
             join.leave()
         }
         join.enter()
@@ -813,12 +824,12 @@ final class VoiceV4HostCall {
             guard let self, let call, valid(),
                   let relays = VoiceV4RelayRule.pickAcceptRelays(tableSlot.get() ?? [], sdk: VoiceV4RelaySDKPin.production) else {
                 VoiceV4SilentLog.point("cold_relays_unavailable")
-                if let call, self?.call === call { self?.finish(call, cause: .connectionLost) }
+                if let call, self?.call === call { self?.finish(call, cause: nil, systemFailed: true) }
                 return
             }
             if VoiceV4AcceptVerdictWait.refusesCreate(outcome, closes: BeamioCallKeyVerdictClose.closes(verdict:)) {
                 VoiceV4SilentLog.point("cold_verdict_refused")
-                if self.call === call { self.finish(call, cause: .connectionLost) }
+                if self.call === call { self.finish(call, cause: nil, systemFailed: true) }
                 return
             }
             DispatchQueue.global(qos: .userInitiated).async {
@@ -829,12 +840,12 @@ final class VoiceV4HostCall {
                     }) { result in
                     DispatchQueue.main.async {
                         guard VoiceV4AcceptResultGate.admits(sameCall: self.call === call, alive: valid(),
-                                                             nonPass: BeamioCallKeyVerdictClose.isNonPassNow(callId: callId, sessionId: sessionId)),
+                                                             callId: callId, sessionId: sessionId),
                               let identity = call.identity,
                               let digest = BeamioVoiceV4.offerSignatureSHA256(call.offer),
                               case .success(let accept) = result else {
                             VoiceV4SilentLog.point("cold_accept_not_signed")
-                            if self.call === call { self.finish(call, cause: .connectionLost) }
+                            if self.call === call { self.finish(call, cause: nil, systemFailed: true) }
                             return
                         }
                         call.pendingAccept = identity.merging(["action": "voiceV4AcceptReady", "offerSigSha256": digest,
@@ -842,7 +853,7 @@ final class VoiceV4HostCall {
                         guard valid(), self.openTransport(for: call, accept: accept) else {
                             VoiceV4SilentLog.point("cold_transport_not_opened")
                             call.pendingAccept = nil
-                            if self.call === call { self.finish(call, cause: .connectionLost) }
+                            if self.call === call { self.finish(call, cause: nil, systemFailed: true) }
                             return
                         }
                     }
@@ -961,7 +972,7 @@ final class VoiceV4HostCall {
                             guard valid(), let identity = call.identity,
                                   let digest = BeamioVoiceV4.offerSignatureSHA256(call.offer),
                                   case .success(let accept) = result else {
-                                if self.call === call { self.finish(call, cause: nil) }
+                                if self.call === call { self.finish(call, cause: nil, systemFailed: true) }
                                 return
                             }
                             // Relay announce §5.2: hold the accept; it leaves from the transport's own-listens callback.
@@ -1459,7 +1470,7 @@ final class VoiceV4HostCall {
     }
 
     private func finish(_ call: Call, cause: VoiceV4RuntimeSession.Terminal?, endSystem: Bool = true,
-                        fulfill: (() -> Void)? = nil, outcome: String? = nil) {
+                        fulfill: (() -> Void)? = nil, outcome: String? = nil, systemFailed: Bool = false) {
         guard self.call === call else { return }
         if !call.active {
             // H37-B: a finish before the call connected. Fixed codes only: no account, key, address or content.
@@ -1488,7 +1499,9 @@ final class VoiceV4HostCall {
         audio.setMuted(false)
         audioGate.callEnded()
         system.closeSurface(call.callId)
-        if endSystem { system.end(call.callId, call.sessionId) }
+        if endSystem {
+            if systemFailed { system.endFailed(call.callId, call.sessionId) } else { system.end(call.callId, call.sessionId) }
+        }
         fulfill?()
         if VoiceV4InAppAudioPolicy.shouldDeactivateSystemAudio(started: call.started, sessionActive: audioSessionWasActive) {
             system.deactivateAudio()
@@ -1682,6 +1695,13 @@ enum VoiceV4SilentLog {
 /// H46 rework: the verdict wait of a cold accept. Polls on a background queue. The clock, the sleep, the verdict and the
 /// liveness are parameters, so the tests drive it with an injected clock.
 enum VoiceV4AcceptVerdictWait {
+    /// The one predicate of both the refusal before createAccept and the result gate: the latest verdict is known, is not
+    /// unconfirmed, and closes the call. unconfirmed and pass do not refuse; the SDK recheck decides those.
+    static func refuses(_ verdict: String?, closes: (String) -> Bool) -> Bool {
+        guard let verdict else { return false }
+        return verdict != "unconfirmed" && closes(verdict)
+    }
+
     enum Outcome: Equatable {
         case verdict(String)
         case timedOut
@@ -1709,7 +1729,7 @@ enum VoiceV4AcceptVerdictWait {
         switch outcome {
         case .cancelled: return true
         case .timedOut: return false
-        case .verdict(let verdict): return verdict != "unconfirmed" && closes(verdict)
+        case .verdict(let verdict): return refuses(verdict, closes: closes)
         }
     }
 }
@@ -1717,8 +1737,10 @@ enum VoiceV4AcceptVerdictWait {
 /// H46 rework: the admission gate for a createAccept result that returned to main. A result is used only while the
 /// same call is live and its current verdict is not non-pass; otherwise it is dropped and the call is finished.
 enum VoiceV4AcceptResultGate {
-    static func admits(sameCall: Bool, alive: Bool, nonPass: Bool) -> Bool {
-        sameCall && alive && !nonPass
+    static func admits(sameCall: Bool, alive: Bool, callId: String, sessionId: String) -> Bool {
+        let verdict = BeamioCallKeyVerdictClose.latestVerdict(callId: callId, sessionId: sessionId)
+        let refused = VoiceV4AcceptVerdictWait.refuses(verdict, closes: BeamioCallKeyVerdictClose.closes(verdict:))
+        return sameCall && alive && !refused
     }
 }
 

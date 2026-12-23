@@ -207,22 +207,35 @@ struct H46AcceptVerdictWaitTests {
     }
 
     /// T1 (review r2): the first verdict is unconfirmed and the SDK recheck passes. The shell announces no pass for a
-    /// recheck, so the accept result must still be admitted. Red on eb12c1bf: the result gate reads the non-pass mark.
+    /// recheck, so the accept result must still be admitted. Red on eb12c1bf (the gate read the non-pass mark).
     @Test func unconfirmedThenRecheckPassAccepts() {
         let callId = "h46t1" + String(UUID().uuidString.prefix(8)).lowercased()
         BeamioCallKeyVerdictClose.observe(callId: callId, sessionId: callId, verdict: "unconfirmed")
-        #expect(VoiceV4AcceptResultGate.admits(sameCall: true, alive: true,
-                nonPass: BeamioCallKeyVerdictClose.isNonPassNow(callId: callId, sessionId: callId)),
+        #expect(VoiceV4AcceptResultGate.admits(sameCall: true, alive: true, callId: callId, sessionId: callId),
                 "an accept whose recheck passed was dropped because the first verdict was unconfirmed")
     }
 
+    /// A deny that arrives while the accept is built drops the result.
+    @Test func denyDuringCreateDropsTheResult() {
+        let callId = "h46t5" + String(UUID().uuidString.prefix(8)).lowercased()
+        BeamioCallKeyVerdictClose.observe(callId: callId, sessionId: callId, verdict: "deny_mismatch")
+        #expect(!VoiceV4AcceptResultGate.admits(sameCall: true, alive: true, callId: callId, sessionId: callId))
+    }
+
+    @Test func oneRefusePredicateForTheDenyAndTheGate() {
+        let closes = BeamioCallKeyVerdictClose.closes(verdict:)
+        #expect(!VoiceV4AcceptVerdictWait.refuses(nil, closes: closes))
+        #expect(!VoiceV4AcceptVerdictWait.refuses("unconfirmed", closes: closes))
+        #expect(!VoiceV4AcceptVerdictWait.refuses("pass_same", closes: closes))
+        #expect(VoiceV4AcceptVerdictWait.refuses("deny_mismatch", closes: closes))
+    }
+
     @Test func aResultOfACallHungUpOrChangedIsDiscarded() {
-        #expect(VoiceV4AcceptResultGate.admits(sameCall: true, alive: true, nonPass: false))
-        #expect(!VoiceV4AcceptResultGate.admits(sameCall: true, alive: false, nonPass: false),
+        let callId = "h46hu" + String(UUID().uuidString.prefix(8)).lowercased()
+        #expect(VoiceV4AcceptResultGate.admits(sameCall: true, alive: true, callId: callId, sessionId: callId))
+        #expect(!VoiceV4AcceptResultGate.admits(sameCall: true, alive: false, callId: callId, sessionId: callId),
                 "a hung-up call must not use a created accept")
-        #expect(!VoiceV4AcceptResultGate.admits(sameCall: false, alive: true, nonPass: false),
+        #expect(!VoiceV4AcceptResultGate.admits(sameCall: false, alive: true, callId: callId, sessionId: callId),
                 "a result for another call must not be used")
-        #expect(!VoiceV4AcceptResultGate.admits(sameCall: true, alive: true, nonPass: true),
-                "a non-pass verdict that arrived during createAccept must drop the result")
     }
 }

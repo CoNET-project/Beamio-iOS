@@ -5180,6 +5180,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 		if let identity = callIds[action.callUUID],
 		   VoiceV4HostCall.shared.owns(callId: identity.callId, sessionId: identity.sessionId) {
 			guard VoiceV4HostCall.shared.answered(callId: identity.callId, sessionId: identity.sessionId) else {
+				answeredCallUUIDs.remove(action.callUUID)
 				action.fail()
 				return
 			}
@@ -5710,12 +5711,12 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 			reportHostEnded(uuid, reason: .failed)
 		}
 
-		func endV4(callId: String, sessionId: String) {
+		func endV4(callId: String, sessionId: String, reason: CXCallEndedReason = .remoteEnded) {
 		guard let uuid = callIds.first(where: {
 			$0.value.callId == callId && $0.value.sessionId == sessionId
 		})?.key else { return }
 		removeV4Call(uuid, callId: callId, sessionId: sessionId)
-		reportHostEnded(uuid, reason: .remoteEnded)
+		reportHostEnded(uuid, reason: reason)
 	}
 
 	/// A late VoIP push still needs a CallKit report. Its temporary UUID never
