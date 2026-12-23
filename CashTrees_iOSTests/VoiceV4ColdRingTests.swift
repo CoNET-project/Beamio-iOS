@@ -423,6 +423,80 @@ struct VoiceV4ColdRingTests {
             await Self.endRing(callId, sessionId: sid)
         }
     }
+
+    /// H46-B2: a call whose current verdict is non-pass must not be reported from the listen path. Counted over a 5 s
+    /// window (the CallKit report takes about 2 s on the simulator). Red on the code as it was at e8af05c6 (count 1).
+    /// H46-B2 (rework): a non-pass call the listen path sees is not taken by the host, not reported to CallKit, and not
+    /// marked ended. Once the verdict is pass, the same offer rings. Observed through the host and the ended marks;
+    /// no counter is read from product code.
+    @Test func nonPassJudgedCallIsNotReportedFromTheListenPath() async {
+        await withPointer(Self.callee) {
+            Self.clearPersistedVoiceState()
+            #expect(await Self.waitForCallKitIdle(seconds: 10),
+                    "CallKit still reports a live or in-flight call before the listen-path case")
+            let host = VoiceV4HostCall.shared
+            host.systemReset()
+            defer { host.systemReset() }
+            let key = Self.freshKey()
+            let callId = Self.randomId()
+            let sid = Self.randomId()
+            let offer = Self.signedOffer(callId: callId, sessionId: sid, key: key,
+                                         to: Self.callee, createdAt: Self.nowMs())
+            BeamioCallKeyVerdictClose.observe(callId: callId, sessionId: sid, verdict: "deny_mismatch")
+            Self.deliverNow(offer, key: key)
+            for _ in 0..<100 {
+                await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                    DispatchQueue.main.async { cont.resume() }
+                }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            #expect(!BeamioCallKeyVerdictClose.isReportedNow(callId: callId, sessionId: sid),
+                    "a call whose verdict is non-pass was reported to CallKit from the listen path")
+            #expect(!host.owns(callId: callId, sessionId: sid),
+                    "the host took a call whose verdict is non-pass")
+            #expect(!VoiceV4HostCall.hasEnded(callId: callId, sessionId: sid),
+                    "the listen path marked a non-pass call as ended")
+            #expect(!BeamioNativeVoiceSignaling.wasStrictEnded(callId: callId, sessionId: sid),
+                    "the listen path strict-ended a non-pass call")
+            BeamioCallKeyVerdictClose.observe(callId: callId, sessionId: sid, verdict: "pass_same")
+            Self.deliverNow(offer, key: key)
+            #expect(await Self.waitForRing(callId: callId, sessionId: sid, seconds: 8),
+                    "the same offer did not ring after its verdict became pass")
+            await Self.endRing(callId, sessionId: sid)
+        }
+    }
+
+    /// H46-B2: unconfirmed, then pass for the same call: the later pass clears the mark and the call rings as before.
+    @Test func unconfirmedThenPass_ringsAsBefore() async {
+        await withPointer(Self.callee) {
+            Self.clearPersistedVoiceState()
+            #expect(await Self.waitForCallKitIdle(seconds: 10),
+                    "CallKit still reports a live or in-flight call before the unconfirmed-then-pass case")
+            let host = VoiceV4HostCall.shared
+            host.systemReset()
+            defer { host.systemReset() }
+            let key = Self.freshKey()
+            let callId = Self.randomId()
+            let sid = Self.randomId()
+            let offer = Self.signedOffer(callId: callId, sessionId: sid, key: key,
+                                         to: Self.callee, createdAt: Self.nowMs())
+            BeamioCallKeyVerdictClose.observe(callId: callId, sessionId: sid, verdict: "unconfirmed")
+            BeamioCallKeyVerdictClose.observe(callId: callId, sessionId: sid, verdict: "pass_same")
+            Self.deliverNow(offer, key: key)
+            #expect(await Self.waitForRing(callId: callId, sessionId: sid, seconds: 8),
+                    "a call that passed after an unconfirmed verdict did not ring")
+            // The report mark is written in the CallKit completion, which can land after the host owns the call.
+            var reported = false
+            for _ in 0..<60 where !reported {
+                reported = BeamioCallKeyVerdictClose.isReportedNow(callId: callId, sessionId: sid)
+                if !reported {
+                    try? await Task.sleep(for: .milliseconds(50))
+                }
+            }
+            #expect(reported, "a passed call was not reported to CallKit")
+            await Self.endRing(callId, sessionId: sid)
+        }
+    }
 }
 
 /// Caller-side refusal rule: a verified reject or timeout from the callee ends only this device's own pre-connect ring.

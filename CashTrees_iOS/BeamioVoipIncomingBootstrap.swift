@@ -5180,6 +5180,7 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 		if let identity = callIds[action.callUUID],
 		   VoiceV4HostCall.shared.owns(callId: identity.callId, sessionId: identity.sessionId) {
 			guard VoiceV4HostCall.shared.answered(callId: identity.callId, sessionId: identity.sessionId) else {
+				answeredCallUUIDs.remove(action.callUUID)
 				action.fail()
 				return
 			}
@@ -5196,7 +5197,10 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 		if let identity = callIds[action.callUUID], !identity.isOutgoing,
 		   VoiceV4HostCall.mayAwaitColdOffer(callId: identity.callId, sessionId: identity.sessionId),
 		   BeamioNativeVoiceSignaling.cachedOffer(callId: identity.callId, sessionId: identity.sessionId)?.answerable != true {
+			// The user answered: the call counts as answered while the host has not taken it, so a non-pass verdict does not end it silently.
+			answeredCallUUIDs.insert(action.callUUID)
 			if Date() >= waitUntil {
+				answeredCallUUIDs.remove(action.callUUID)
 				BeamioNativeVoiceSignaling.markStrictEnded(callId: identity.callId, sessionId: identity.sessionId)
 				action.fail()
 				endV4(callId: identity.callId, sessionId: identity.sessionId)
@@ -5707,12 +5711,12 @@ final class BeamioCallKitManager: NSObject, CXProviderDelegate, CXCallObserverDe
 			reportHostEnded(uuid, reason: .failed)
 		}
 
-		func endV4(callId: String, sessionId: String) {
+		func endV4(callId: String, sessionId: String, reason: CXCallEndedReason = .remoteEnded) {
 		guard let uuid = callIds.first(where: {
 			$0.value.callId == callId && $0.value.sessionId == sessionId
 		})?.key else { return }
 		removeV4Call(uuid, callId: callId, sessionId: sessionId)
-		reportHostEnded(uuid, reason: .remoteEnded)
+		reportHostEnded(uuid, reason: reason)
 	}
 
 	/// A late VoIP push still needs a CallKit report. Its temporary UUID never
@@ -5974,6 +5978,11 @@ final class BeamioVoipIncomingBootstrap: NSObject, PKPushRegistryDelegate {
 		mustReportForPushKit: Bool = false,
 		completion: ((Error?) -> Void)? = nil
 	) {
+		// A non-PushKit report of a call whose current verdict is non-pass is not made. PushKit reports first and then closes.
+		if !mustReportForPushKit, BeamioCallKeyVerdictClose.isNonPassNow(callId: callId, sessionId: sessionId) {
+			DispatchQueue.main.async { completion?(BeamioCallKeyVerdictClose.nonPassError) }
+			return
+		}
 		_ = requiresCallKit
 		_ = identityWarning
 		dismissGlassIncomingIfPresent()
