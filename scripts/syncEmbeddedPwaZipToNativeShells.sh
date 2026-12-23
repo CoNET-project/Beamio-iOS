@@ -29,7 +29,7 @@
 #   --delegated-freeze-manifest FILE: the delegated formal freeze
 #                    manifest (freeze_kind pm-delegated-freeze). Cannot be combined with --approved-*.
 #                    Before anything is written: the manifest's SHA-256 must be the
-#                    frozen e2ce5459...; the pinned verify-delegated-freeze.py (sha256 26a43f7f...) must return PASS
+#                    frozen 4e936866; the pinned verify-delegated-freeze.py (sha256 26a43f7f...) must return PASS
 #                    for this shell in a temporary shell root holding a copy of the manifest (the temporary root is
 #                    removed afterwards); --sha256 must equal the manifest zip_sha256 and the ZIP's ver the manifest
 #                    version. Then the shell gets a byte copy of the manifest and a lock with freeze_* keys plus
@@ -80,7 +80,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd -P)"
 ZIP_NAME="SilentPassUI.zip"
 # Delegated formal freeze: the shared checker's reviewed sha256 and the frozen manifest's sha256.
 DELEG_CHECKER_PIN="26a43f7f19c3557bb673215815ffdf2a905aed70db2a2c560b4fe5e8c555b270"
-DELEG_MANIFEST_PIN="e2ce5459edae5389db13b6544bac33f7dec6aa943029e5523182ffc4503afe51"
+DELEG_MANIFEST_PIN="4e936866483ac007c6819586c7bb3785cdfb1263fcf2e1a24c813506b17d14ec"
 
 IOS_DIR="${IOS_RESOURCES_DIR:-$REPO_ROOT/src/CashTrees_iOS/CashTrees_iOS/CashTrees_iOS}"
 ANDROID_APP="${ANDROID_APP_DIR:-$REPO_ROOT/src/CaehTrees/app}"
